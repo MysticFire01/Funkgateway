@@ -8717,6 +8717,11 @@ done"""
     @staticmethod
     def _voip_app_kind(desc):
         d=(desc or "").lower()
+        if (
+            "funkgateway-mumble-rx" in d
+            or "org.funkgateway.mumble_native" in d
+        ):
+            return "mumble_native"
         if "mumble" in d:
             return "mumble"
         if "teamspeak" in d or "ts3client" in d or "ts3" in d:
@@ -8727,6 +8732,25 @@ done"""
         """Query live speaker state for VoIP clients currently on FunkGateway_TX."""
         confirmed=[]
         errors=[]
+
+        if "mumble_native" in kinds:
+            panel = getattr(self, "mumble_native_panel", None)
+
+            if panel is not None and panel.client.connected:
+                try:
+                    speakers = panel.client.active_playback_speakers()
+
+                    if speakers:
+                        confirmed.extend(
+                            f"Mumble nativ: {name}"
+                            for name in speakers
+                        )
+
+                except Exception as e:
+                    errors.append(f"Mumble nativ: {e}")
+
+            else:
+                errors.append("Native Mumble-Verbindung nicht aktiv")
 
         if "mumble" in kinds:
             if hasattr(self,"mumble_enabled") and self.mumble_enabled.isChecked():

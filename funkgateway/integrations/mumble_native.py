@@ -15,6 +15,9 @@ except Exception:
     sd = None
 
 
+import sys
+from funkgateway.native_audio_output import NativeAudioOutput
+
 class MumbleNativeClient(QObject):
     """Native integrated Mumble client for Linux FunkGateway.
 
@@ -41,6 +44,7 @@ class MumbleNativeClient(QObject):
         self._mumble = None
         self._thread = None
         self._stop = threading.Event()
+        self._tx_state_lock = threading.RLock()
         self._connected = False
         self._capture_thread = None
         self._capture_stop = threading.Event()
@@ -57,6 +61,7 @@ class MumbleNativeClient(QObject):
         self._playback_lock = threading.RLock()
         self._speaker_lock = threading.Lock()
         self._speaker_times = {}
+        self._playback_speaker_times = {}
         self._speaker_modes = {}
         self._own_tx_active = False
         self._certfile = ""
@@ -105,6 +110,20 @@ class MumbleNativeClient(QObject):
                       output_device=None, input_device=None,
                       pc_ptt_enabled=True, access_tokens=None):
         self.disconnect()
+
+        if any(
+            thread is not None and thread.is_alive()
+            for thread in (
+                self._thread,
+                self._capture_thread,
+                self._rf_capture_thread,
+            )
+        ):
+            raise RuntimeError(
+                "Vorherige Mumble-Verbindung wird noch beendet. "
+                "Bitte erneut verbinden."
+            )
+
         host = str(host or "").strip()
         nickname = str(nickname or "").strip()
         if not host:
@@ -131,7 +150,52 @@ class MumbleNativeClient(QObject):
         try:
             pymumble, cb_sound = self._imports()
             self.status.emit("Native Mumble: verbindet …")
-            mumble = pymumble.Mumble(
+            from funkgateway.integrations.mumble_sound_output import (
+                GatewaySoundOutput,
+                GatewaySocketGuard,
+            )
+
+            class GatewayMumble(pymumble.Mumble):
+                def loop(inner_self):
+                    sock = inner_self.control_socket
+
+                    if sock is not None:
+                        inner_self.control_socket = GatewaySocketGuard(sock)
+
+                    super().loop()
+
+                def run(inner_self):
+                    try:
+                        super().run()
+                    finally:
+                        output = getattr(inner_self, "sound_output", None)
+
+                        if isinstance(output, GatewaySoundOutput):
+                            output.finalize_transmission()
+
+                        sock = getattr(inner_self, "control_socket", None)
+
+                        if sock is not None:
+                            try:
+                                sock.close()
+                            except OSError:
+                                pass
+
+                def init_connection(inner_self):
+                    super().init_connection()
+
+                    original = inner_self.sound_output
+
+                    if original is not None:
+                        inner_self.sound_output = GatewaySoundOutput(
+                            inner_self,
+                            original.audio_per_packet,
+                            original.bandwidth,
+                            stereo=(original.channels == 2),
+                            opus_profile=original.opus_profile,
+                        )
+
+            mumble = GatewayMumble(
                 host, nickname, port=port, password=password,
                 tokens=list(self._access_tokens),
                 certfile=(self._certfile or None),
@@ -247,6 +311,7 @@ class MumbleNativeClient(QObject):
             self._pc_ptt_active = False
             self._gateway_rx_active = False
             self._own_tx_active = False
+            self._reset_sound_output_tx()
             self._stop_rf_capture()
             self._stop_capture()
             self._close_playback()
@@ -265,6 +330,7 @@ class MumbleNativeClient(QObject):
         self._stop.set()
         self._pc_ptt_active = False
         self._gateway_rx_active = False
+        self._reset_sound_output_tx()
         self._stop_rf_capture()
         self._own_tx_active = False
         self._stop_capture()
@@ -278,7 +344,12 @@ class MumbleNativeClient(QObject):
         thread = self._thread
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=2.0)
-        self._thread = None
+
+        if (
+            self._thread is thread
+            and (thread is None or not thread.is_alive())
+        ):
+            self._thread = None
 
     def volume_key(self, name):
         return f"{self._volume_server}|{str(name).strip().casefold()}"
@@ -360,7 +431,10 @@ class MumbleNativeClient(QObject):
             raise RuntimeError("Mumble ist nicht verbunden.")
         myself = self._mumble.users.myself
         if enabled:
-            self._pc_ptt_active = False
+            with self._tx_state_lock:
+                self._pc_ptt_active = False
+                self._own_tx_active = bool(self._gateway_rx_active)
+                self._sync_sound_output_tx()
             myself.mute()
         else:
             myself.unmute()
@@ -399,38 +473,179 @@ class MumbleNativeClient(QObject):
         else:
             user.undeafen()
 
+    def _submit_tx_audio(self, pcm, source):
+        """Submit audio only while its own TX source is active."""
+
+        if not pcm:
+            return False
+
+        with self._tx_state_lock:
+            if not self._connected or self._stop.is_set():
+                return False
+
+            if source == "rf":
+                if not self._gateway_rx_active:
+                    return False
+
+                if self._rf_capture_stop.is_set():
+                    return False
+
+            elif source == "pc":
+                if not self._pc_ptt_active:
+                    return False
+
+                if self._capture_stop.is_set():
+                    return False
+
+            else:
+                raise ValueError("Unknown Mumble TX source")
+
+            mumble = self._mumble
+            output = getattr(mumble, "sound_output", None)
+
+            if output is None:
+                return False
+
+            output.add_sound(pcm)
+            return True
+
+    def _reset_sound_output_tx(self):
+        """Discard pending audio when the connection is closed."""
+
+        mumble = getattr(self, "_mumble", None)
+        output = getattr(mumble, "sound_output", None)
+
+        if output is not None:
+            clear = getattr(output, "clear_buffer", None)
+
+            if callable(clear):
+                clear()
+
+    def _sync_sound_output_tx(self):
+        """Synchronize the combined RF and PC transmission state."""
+
+        mumble = getattr(self, "_mumble", None)
+
+        if mumble is None:
+            return
+
+        output = getattr(mumble, "sound_output", None)
+
+        if output is None:
+            return
+
+        setter = getattr(output, "set_transmitting", None)
+
+        if not callable(setter):
+            return
+
+        stop = getattr(self, "_stop", None)
+
+        active = bool(
+            self._connected
+            and not (stop is not None and stop.is_set())
+            and (
+                self._gateway_rx_active
+                or self._pc_ptt_active
+            )
+        )
+
+        setter(active)
+
     def set_pc_ptt(self, active):
-        previous_pc_ptt = bool(self._pc_ptt_active)
-        previous_tx = bool(self._own_tx_active)
-        self._pc_ptt_active = bool(active) and self._pc_ptt_enabled and self._connected
-        if self._pc_ptt_active and not (self._capture_thread and self._capture_thread.is_alive()):
+        with self._tx_state_lock:
+            previous_pc_ptt = bool(self._pc_ptt_active)
+            previous_tx = bool(self._own_tx_active)
+
+            self._pc_ptt_active = bool(
+                active
+                and self._pc_ptt_enabled
+                and self._connected
+                and not self._stop.is_set()
+            )
+
+            self._own_tx_active = bool(
+                self._pc_ptt_active or self._gateway_rx_active
+            )
+
+            self._sync_sound_output_tx()
+
+            start_capture = self._pc_ptt_active and not (
+                self._capture_thread
+                and self._capture_thread.is_alive()
+            )
+
+        if start_capture:
             self._start_capture()
-        # _start_capture() calls _stop_capture() while reinitializing the
-        # stream, which clears _own_tx_active. Restore the final combined
-        # PC/gateway TX state AFTER microphone startup, even on first press.
-        self._own_tx_active = bool(self._pc_ptt_active or self._gateway_rx_active)
-        # Avoid recursive participantsChanged -> mute/deaf -> set_pc_ptt.
-        if (previous_pc_ptt != self._pc_ptt_active or
-                previous_tx != self._own_tx_active):
+
+        with self._tx_state_lock:
+            self._own_tx_active = bool(
+                self._pc_ptt_active or self._gateway_rx_active
+            )
+
+            self._sync_sound_output_tx()
+
+            changed = (
+                previous_pc_ptt != self._pc_ptt_active
+                or previous_tx != self._own_tx_active
+            )
+
+        # Keep callbacks outside the state lock.
+        if changed:
             self._emit_participants()
 
     def set_gateway_rx(self, active):
         """Key native Mumble from RF RX independently of PC-user PTT."""
-        active = bool(active and self._connected and not self._stop.is_set())
-        if active == self._gateway_rx_active:
-            return
-        self._gateway_rx_active = active
-        self._own_tx_active = bool(active or self._pc_ptt_active)
-        if active and not (self._rf_capture_thread and self._rf_capture_thread.is_alive()):
-            self._rf_capture_stop.clear()
-            self._rf_capture_thread = threading.Thread(
-                target=self._rf_capture_worker, daemon=True)
-            self._rf_capture_thread.start()
+
+        with self._tx_state_lock:
+            active = bool(
+                active
+                and self._connected
+                and not self._stop.is_set()
+            )
+
+            if active == self._gateway_rx_active:
+                return
+
+            self._gateway_rx_active = active
+
+            self._own_tx_active = bool(
+                active or self._pc_ptt_active
+            )
+
+            self._sync_sound_output_tx()
+
+            start_capture = active and not (
+                self._rf_capture_thread
+                and self._rf_capture_thread.is_alive()
+            )
+
+        if start_capture:
+            with self._tx_state_lock:
+                if (
+                    self._connected
+                    and self._gateway_rx_active
+                    and not self._stop.is_set()
+                    and not (
+                        self._rf_capture_thread
+                        and self._rf_capture_thread.is_alive()
+                    )
+                ):
+                    self._rf_capture_stop.clear()
+                    self._rf_capture_thread = threading.Thread(
+                        target=self._rf_capture_worker,
+                        daemon=True,
+                    )
+                    self._rf_capture_thread.start()
+
         self._emit_participants()
 
     def _stop_rf_capture(self):
-        self._gateway_rx_active = False
-        self._rf_capture_stop.set()
+        with self._tx_state_lock:
+            self._gateway_rx_active = False
+            self._own_tx_active = bool(self._pc_ptt_active)
+            self._rf_capture_stop.set()
+            self._sync_sound_output_tx()
         proc = self._rf_proc
         if proc is not None:
             try:
@@ -440,8 +655,14 @@ class MumbleNativeClient(QObject):
         thread = self._rf_capture_thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=1.5)
-        self._rf_capture_thread = None
-        self._rf_proc = None
+
+        with self._tx_state_lock:
+            if (
+                self._rf_capture_thread is thread
+                and (thread is None or not thread.is_alive())
+            ):
+                self._rf_capture_thread = None
+                self._rf_proc = None
 
     def _rf_capture_worker(self):
         """Read the actual gateway RX virtual source, not the PC microphone."""
@@ -458,13 +679,13 @@ class MumbleNativeClient(QObject):
                     raise RuntimeError("FunkGateway_RX_Input liefert keine Audiodaten")
                 if not self._gateway_rx_active or not self._connected:
                     continue
-                mumble = self._mumble
-                if mumble is not None:
-                    mumble.sound_output.add_sound(frame)
+                self._submit_tx_audio(frame, "rf")
         except Exception as exc:
             if not self._rf_capture_stop.is_set() and not self._stop.is_set():
-                self._gateway_rx_active = False
-                self._own_tx_active = bool(self._pc_ptt_active)
+                with self._tx_state_lock:
+                    self._gateway_rx_active = False
+                    self._own_tx_active = bool(self._pc_ptt_active)
+                    self._sync_sound_output_tx()
                 self.error.emit("Mumble Funk-RX-Audio: " + str(exc))
         finally:
             if proc is not None:
@@ -819,11 +1040,65 @@ class MumbleNativeClient(QObject):
                 pcm = audioop.mul(pcm, 2, gain)
             try:
                 with self._playback_lock:
-                    if not self._stop.is_set() and self._connected and self._playback_stream is not None:
-                        self._playback_stream.write(pcm)
+                    if not self._stop.is_set() and self._connected:
+                        if self._playback_stream is None:
+                            self._ensure_playback()
+
+                        stream = self._playback_stream
+                        if stream is not None:
+                            try:
+                                with self._speaker_lock:
+                                    self._playback_speaker_times[session] = (
+                                        name, time.monotonic()
+                                    )
+
+                                stream.write(pcm)
+
+                            except Exception:
+                                with self._speaker_lock:
+                                    self._playback_speaker_times.pop(session, None)
+                                if isinstance(stream, NativeAudioOutput):
+                                    self._close_playback()
+                                raise
             except Exception as exc:
                 if not self._stop.is_set():
                     self.error.emit("Mumble-Wiedergabe: " + str(exc))
+
+    def active_playback_speakers(self, max_age=0.8):
+        """Return recent speakers admitted to local audio playback."""
+
+        if (
+            not self._connected
+            or self._stop.is_set()
+            or not self._playback_enabled
+            or self._playback_stream is None
+        ):
+            return []
+
+        now = time.monotonic()
+
+        with self._speaker_lock:
+            expired = [
+                session
+                for session, (_, stamp)
+                in self._playback_speaker_times.items()
+                if now - stamp > max_age
+            ]
+
+            for session in expired:
+                self._playback_speaker_times.pop(session, None)
+
+            active = list(self._playback_speaker_times.items())
+
+        return sorted({
+            name
+            for session, (name, stamp) in active
+            if session not in self._local_muted_sessions
+            and self._playback_volume > 0
+            and self._user_volumes.get(
+                self.volume_key(name), 1.0
+            ) > 0
+        })
 
     def participants(self):
         mumble = self._mumble
@@ -896,15 +1171,26 @@ class MumbleNativeClient(QObject):
 
     def _ensure_playback(self):
         with self._playback_lock:
-            if sd is None or not self._playback_enabled:
+            if not self._playback_enabled:
                 self._close_playback()
                 return
             if self._playback_stream is not None or self._stop.is_set():
                 return
-            stream = sd.RawOutputStream(
-                samplerate=48000, channels=1, dtype="int16",
-                device=self._playback_device, latency="low",
-            )
+
+            if sys.platform.startswith("linux") and self._playback_device is None:
+                stream = NativeAudioOutput(
+                    "mumble_native",
+                    samplerate=48000,
+                    latency_ms=60,
+                    write_timeout_ms=500,
+                )
+            else:
+                if sd is None:
+                    return
+                stream = sd.RawOutputStream(
+                    samplerate=48000, channels=1, dtype="int16",
+                    device=self._playback_device, latency="low",
+                )
             try:
                 stream.start()
                 self._playback_stream = stream
@@ -917,6 +1203,9 @@ class MumbleNativeClient(QObject):
         with self._playback_lock:
             stream = self._playback_stream
             self._playback_stream = None
+
+            with self._speaker_lock:
+                self._playback_speaker_times.clear()
             if stream is not None:
                 try:
                     stream.abort()
@@ -929,19 +1218,42 @@ class MumbleNativeClient(QObject):
 
     def _start_capture(self):
         self._stop_capture()
-        if sd is None or not self._pc_ptt_enabled:
-            return
-        self._capture_stop.clear()
-        self._capture_thread = threading.Thread(target=self._capture_worker, daemon=True)
-        self._capture_thread.start()
+
+        with self._tx_state_lock:
+            if (
+                sd is None
+                or not self._pc_ptt_enabled
+                or not self._connected
+                or self._stop.is_set()
+            ):
+                return
+
+            if self._capture_thread and self._capture_thread.is_alive():
+                return
+
+            self._capture_stop.clear()
+            self._capture_thread = threading.Thread(
+                target=self._capture_worker,
+                daemon=True,
+            )
+            self._capture_thread.start()
 
     def _stop_capture(self):
         self._capture_stop.set()
         thread = self._capture_thread
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=1.5)
-        self._capture_thread = None
-        self._own_tx_active = bool(self._gateway_rx_active)
+
+        with self._tx_state_lock:
+            if (
+                self._capture_thread is thread
+                and (thread is None or not thread.is_alive())
+            ):
+                self._capture_thread = None
+
+            self._own_tx_active = bool(
+                self._gateway_rx_active or self._pc_ptt_active
+            )
 
     def _capture_worker(self):
         try:
@@ -964,12 +1276,12 @@ class MumbleNativeClient(QObject):
                         continue
                     if rate != 48000:
                         raw, rate_state = audioop.ratecv(raw, 2, 1, rate, 48000, rate_state)
-                    mumble = self._mumble
-                    if mumble is not None and self._connected and raw:
-                        mumble.sound_output.add_sound(raw)
+                    self._submit_tx_audio(raw, "pc")
         except Exception as exc:
-            self._pc_ptt_active = False
-            self._own_tx_active = bool(self._gateway_rx_active)
+            with self._tx_state_lock:
+                self._pc_ptt_active = False
+                self._own_tx_active = bool(self._gateway_rx_active)
+                self._sync_sound_output_tx()
             self.error.emit(
                 "Mumble Mikrofon/PTT: " + str(exc)
                 + " – Das Eingabegerät ist möglicherweise belegt oder nicht verfügbar. "

@@ -1,3 +1,4 @@
+import threading
 import unittest
 from unittest.mock import Mock
 
@@ -8,6 +9,9 @@ class MumblePTTRecursionTests(unittest.TestCase):
 
     def make_client(self, gateway_rx=False):
         client = MumbleNativeClient.__new__(MumbleNativeClient)
+        client._tx_state_lock = threading.RLock()
+        client._stop = threading.Event()
+        client._mumble = None
         client._pc_ptt_active = False
         client._gateway_rx_active = gateway_rx
         client._own_tx_active = gateway_rx
