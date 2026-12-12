@@ -38,7 +38,7 @@ class ZelloPanel(QWidget):
         self._streams = {}
         self._rx_packet_counts = {}
         self._rx_event_details = {}
-        self._audio_queue = queue.Queue(maxsize=120)
+        self._audio_queue = queue.Queue(maxsize=15)
         self._audio_stop = threading.Event()
         self._audio_thread = None
         self._last_packet = 0.0
@@ -62,7 +62,7 @@ class ZelloPanel(QWidget):
         self._tx_stream_id = None
         self._tx_input = None
         self._tx_encoder = None
-        self._tx_queue = queue.Queue(maxsize=40)
+        self._tx_queue = queue.Queue(maxsize=10)
         self._tx_timer = QTimer(self)
         self._tx_timer.setInterval(20)
         self._tx_timer.timeout.connect(self._flush_tx)
@@ -843,7 +843,7 @@ class ZelloPanel(QWidget):
                     pass
             self._tx_input=sd.RawInputStream(samplerate=16000,channels=1,
                                              dtype="int16",blocksize=320,
-                                             callback=callback,latency="low")
+                                             callback=callback,latency=0.030)
             self._tx_input.start()
             self._tx_timer.start()
             self.tx_status.setText("Zello TX: Mikrofon sendet")
@@ -1430,7 +1430,7 @@ class ZelloPanel(QWidget):
         try:
             import sounddevice as sd
             import audioop
-            with sd.RawOutputStream(samplerate=48000,channels=1,dtype="int16",latency="low") as output:
+            with sd.RawOutputStream(samplerate=48000,channels=1,dtype="int16",latency=0.060) as output:
                 state=None
                 old_rate=None
                 while not self._audio_stop.is_set():

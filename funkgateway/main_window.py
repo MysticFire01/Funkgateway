@@ -2920,7 +2920,7 @@ class MainWindow(QMainWindow):
     def _read_source_outputs(self):
         """Return active Pulse/PipeWire capture streams with routing metadata."""
         try:
-            out=subprocess.check_output(["pactl","list","source-outputs"],text=True,stderr=subprocess.DEVNULL)
+            out=subprocess.check_output(["env","LC_ALL=C","pactl","list","source-outputs"],text=True,stderr=subprocess.DEVNULL)
         except Exception:
             return []
         streams=[]; current=None
@@ -7421,7 +7421,7 @@ done"""
         """Find active Mumble playback sink-input IDs via PulseAudio/PipeWire."""
         ids=[]
         try:
-            r=subprocess.run(["pactl","list","sink-inputs"],text=True,capture_output=True,timeout=5)
+            r=subprocess.run(["env","LC_ALL=C","pactl","list","sink-inputs"],text=True,capture_output=True,timeout=5)
             current=None
             is_mumble=False
             for raw in r.stdout.splitlines():
@@ -7785,7 +7785,7 @@ done"""
         """Return active Pulse/PipeWire playback streams in a simple structure."""
         try:
             out = subprocess.check_output(
-                ["pactl", "list", "sink-inputs"],
+                ["env","LC_ALL=C","pactl", "list", "sink-inputs"],
                 text=True,
                 stderr=subprocess.DEVNULL,
             )
@@ -8150,7 +8150,7 @@ done"""
             return []
         try:
             out=subprocess.check_output(
-                ["pactl","list","sources"], text=True, stderr=subprocess.DEVNULL
+                ["env","LC_ALL=C","pactl","list","sources"], text=True, stderr=subprocess.DEVNULL
             )
         except Exception:
             return []
@@ -8196,7 +8196,7 @@ done"""
             return ""
         try:
             out=subprocess.check_output(
-                ["pactl","list","sources"], text=True, stderr=subprocess.DEVNULL
+                ["env","LC_ALL=C","pactl","list","sources"], text=True, stderr=subprocess.DEVNULL
             )
         except Exception:
             return ""
@@ -8677,7 +8677,7 @@ done"""
         if sink_index is None:
             return []
         try:
-            r=subprocess.run(["pactl","list","sink-inputs"],text=True,capture_output=True,timeout=4)
+            r=subprocess.run(["env","LC_ALL=C","pactl","list","sink-inputs"],text=True,capture_output=True,timeout=4)
         except Exception:
             return []
 

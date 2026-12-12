@@ -448,7 +448,7 @@ class MumbleNativeClient(QObject):
         proc = None
         try:
             proc = subprocess.Popen(
-                ["parec", "--device=funkgateway_rx_source", "--raw",
+                ["parec", "--latency-msec=30", "--device=funkgateway_rx_source", "--raw",
                  "--format=s16le", "--rate=48000", "--channels=1"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
             self._rf_proc = proc

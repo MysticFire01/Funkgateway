@@ -623,7 +623,7 @@ class FrnNativeClient:
                 raise RuntimeError("Audio/Codec ist nicht initialisiert.")
             if self.cfg.pulse_audio_input:
                 self.input_proc = subprocess.Popen([
-                    "parec", f"--device={self.cfg.pulse_audio_input}",
+                    "parec", "--latency-msec=30", f"--device={self.cfg.pulse_audio_input}",
                     "--format=s16le", f"--rate={FRN_SAMPLE_RATE}", "--channels=1",
                 ], stdout=subprocess.PIPE)
                 self.signals.log.emit(
