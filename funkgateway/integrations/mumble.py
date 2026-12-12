@@ -74,6 +74,21 @@ class MumbleLocalBackend:
         except Exception:
             return out.split()
 
+    @staticmethod
+    def _strict_status_tokens(out: str):
+        """Parse safety-relevant D-Bus status replies without fallback."""
+        if not isinstance(out, str):
+            raise RuntimeError(
+                "Ungueltiger Mumble-D-Bus-Antworttyp"
+            )
+
+        try:
+            return shlex.split(out)
+        except ValueError as exc:
+            raise RuntimeError(
+                "Fehlerhafte Mumble-D-Bus-Tokenstruktur"
+            ) from exc
+
     def current_url(self) -> str:
         tokens=self._tokens(self._call("getCurrentUrl"))
         return tokens[1] if len(tokens) >= 2 and tokens[0] == "s" else ""
@@ -94,14 +109,33 @@ class MumbleLocalBackend:
         }
 
     def talking_users(self) -> list[str]:
-        tokens=self._tokens(self._call("getTalkingUsers"))
+        tokens=self._strict_status_tokens(self._call("getTalkingUsers"))
+
         if len(tokens) < 2 or tokens[0] != "as":
-            return []
+            raise RuntimeError(
+                "Ungueltige Mumble-Sprecherantwort"
+            )
+
         try:
-            count=int(tokens[1])
-        except Exception:
-            count=0
-        return tokens[2:2+count]
+            count = int(tokens[1])
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(
+                "Ungueltige Mumble-Sprecheranzahl"
+            ) from exc
+
+        if count < 0 or len(tokens) != count + 2:
+            raise RuntimeError(
+                "Unvollstaendige Mumble-Sprecherliste"
+            )
+
+        names = tokens[2:]
+
+        if any(not name.strip() for name in names):
+            raise RuntimeError(
+                "Ungueltiger Name in Mumble-Sprecherliste"
+            )
+
+        return names
 
     def _call_bool(self, method: str, value: bool) -> str:
         return subprocess.check_output(
@@ -123,8 +157,18 @@ class MumbleLocalBackend:
         return len(tokens)>=2 and tokens[0]=="b" and tokens[1].lower()=="true"
 
     def is_deaf(self) -> bool:
-        tokens=self._tokens(self._call("isSelfDeaf"))
-        return len(tokens)>=2 and tokens[0]=="b" and tokens[1].lower()=="true"
+        tokens=self._strict_status_tokens(self._call("isSelfDeaf"))
+
+        if (
+            len(tokens) != 2
+            or tokens[0] != "b"
+            or tokens[1].lower() not in ("true", "false")
+        ):
+            raise RuntimeError(
+                "Ungueltiger Mumble-Deaf-Status"
+            )
+
+        return tokens[1].lower() == "true"
 
     def transmit_mode(self) -> int | None:
         tokens=self._tokens(self._call("getTransmitMode"))

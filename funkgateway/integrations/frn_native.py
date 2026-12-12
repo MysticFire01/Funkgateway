@@ -17,6 +17,9 @@ GPL-3.0-or-later
 from __future__ import annotations
 
 from funkgateway.audio_latency import get_audio_latency
+from funkgateway.native_audio_output import NativeAudioOutput
+
+import sys
 
 import ctypes
 import ctypes.util
@@ -553,15 +556,32 @@ class FrnNativeClient:
                 "Python-Modul sounddevice fehlt. Die FunkGateway-venv sollte es enthalten."
             )
         self.codec = GsmWav49()
-        self.output_stream = sd.RawOutputStream(
-            samplerate=FRN_SAMPLE_RATE,
-            blocksize=FRN_AUDIO_SAMPLES,
-            channels=1,
-            dtype="int16",
-            device=self.cfg.audio_output,
-            latency=get_audio_latency().sounddevice_output(),
-        )
-        self.output_stream.start()
+        if (
+            sys.platform.startswith("linux")
+            and self.cfg.audio_output is None
+        ):
+            self.output_stream = NativeAudioOutput(
+                "frn",
+                samplerate=FRN_SAMPLE_RATE,
+                latency_ms=get_audio_latency().pacat_latency_ms(),
+                write_timeout_ms=500,
+            )
+        else:
+            self.output_stream = sd.RawOutputStream(
+                samplerate=FRN_SAMPLE_RATE,
+                blocksize=FRN_AUDIO_SAMPLES,
+                channels=1,
+                dtype="int16",
+                device=self.cfg.audio_output,
+                latency=get_audio_latency().sounddevice_output(),
+            )
+
+        try:
+            self.output_stream.start()
+        except Exception:
+            self.output_stream.close()
+            self.output_stream = None
+            raise
 
         self.play_thread = threading.Thread(target=self._play_loop, daemon=True)
         self.play_thread.start()

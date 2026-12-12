@@ -3,10 +3,19 @@
 Keeping paths in one place makes the rest of the source easier to read.
 """
 from pathlib import Path
+import os
 
 APP_NAME = "FunkGateway UI"
 VERSION = "0.6.131"
-CFG_DIR = Path.home() / ".config" / "funkgateway-ui"
+CONFIG_DIR_OVERRIDE = os.environ.get(
+    "FUNKGATEWAY_CONFIG_DIR", ""
+).strip()
+
+CFG_DIR = (
+    Path(CONFIG_DIR_OVERRIDE).expanduser().resolve()
+    if CONFIG_DIR_OVERRIDE
+    else Path.home() / ".config" / "funkgateway-ui"
+)
 CFG_FILE = CFG_DIR / "config.json"
 LOG_FILE = CFG_DIR / "gateway.log"
 CW_FILE = CFG_DIR / "cw-id.wav"

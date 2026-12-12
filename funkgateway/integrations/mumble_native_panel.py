@@ -69,7 +69,17 @@ class MumbleNativePanel(QWidget):
         self.global_ptt_hotkey.released.connect(self._hotkey_ptt_release)
         self.global_ptt_hotkey.statusChanged.connect(self._hotkey_status)
         self.client.chatReceived.connect(self._chat_received)
-        self.settings=QSettings('FunkGateway','LinuxNativeMumble')
+        from funkgateway.constants import (
+            CFG_DIR, CONFIG_DIR_OVERRIDE
+        )
+
+        if CONFIG_DIR_OVERRIDE:
+            self.settings = QSettings(
+                str(CFG_DIR / "native-mumble.ini"),
+                QSettings.Format.IniFormat
+            )
+        else:
+            self.settings=QSettings('FunkGateway','LinuxNativeMumble')
         self._user_volumes={}
         self._favorites=[]
         self._public_servers=[]

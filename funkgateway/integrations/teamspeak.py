@@ -88,6 +88,8 @@ class TeamSpeakClientQuery:
         self.last_error = ""
         self.schandlerid: int | None = None
         self.clid: int | None = None
+        self._remote_speakers = None
+        self._remote_channel_id = None
 
     def configure(self, host: str, port: int, apikey: str):
         host = host.strip() or "127.0.0.1"
@@ -108,6 +110,8 @@ class TeamSpeakClientQuery:
         self.connected = False
         self.schandlerid = None
         self.clid = None
+        self._remote_speakers = None
+        self._remote_channel_id = None
 
     def _readline(self) -> str:
         """Read one ClientQuery line directly from the socket.
@@ -353,6 +357,9 @@ class TeamSpeakClientQuery:
         Also remember whether the local ClientQuery client itself is talking.
         ``whoami()`` should have been called beforehand so ``self.clid`` is known.
         """
+        self._remote_speakers = None
+        self._self_talking = False
+
         lines, err_id, err_msg = self.command("clientlist -voice")
         if err_id != 0:
             raise RuntimeError(err_msg or f"clientlist Fehler {err_id}")
@@ -362,6 +369,11 @@ class TeamSpeakClientQuery:
         # but joining them keeps the parser resilient.
         raw = "|".join(lines)
         speakers: list[str] = []
+        remote_speakers: list[str] = []
+        remote_state_valid = bool(
+            self.clid and self._remote_channel_id
+        )
+        own_client_seen = False
         self._self_talking=False
         for record in raw.split("|"):
             info = parse_record(record)
@@ -372,13 +384,55 @@ class TeamSpeakClientQuery:
                 record_clid=int(info.get("clid","0") or 0)
             except (TypeError,ValueError):
                 record_clid=0
+            try:
+                record_cid = int(info.get("cid", "0") or 0)
+            except (TypeError, ValueError):
+                record_cid = 0
+
+            if (
+                record_clid <= 0
+                or record_cid <= 0
+            ):
+                remote_state_valid = False
+
+            if self.clid and record_clid == self.clid:
+                own_client_seen = True
+                if record_cid != self._remote_channel_id:
+                    remote_state_valid = False
+
+            if (
+                record_cid == self._remote_channel_id
+                and info.get("client_flag_talking") not in ("0", "1")
+            ):
+                remote_state_valid = False
+
             if talking and self.clid and record_clid == self.clid:
                 self._self_talking=True
             if talking:
                 nickname = info.get("client_nickname", "").strip()
                 if nickname:
                     speakers.append(nickname)
+
+                    if record_clid <= 0:
+                        remote_state_valid = False
+                    elif (
+                        record_clid != self.clid
+                        and record_cid == self._remote_channel_id
+                    ):
+                        remote_speakers.append(nickname)
+                else:
+                    remote_state_valid = False
+
+        self._remote_speakers = (
+            tuple(remote_speakers)
+            if remote_state_valid and own_client_seen else None
+        )
+
         return speakers
+
+    def remote_speakers(self):
+        """Return cached remote speakers without another ClientQuery request."""
+        return getattr(self, "_remote_speakers", None)
 
     def self_talking(self) -> bool:
         """Return the local TS client's talking state from the last voice list."""
@@ -387,6 +441,8 @@ class TeamSpeakClientQuery:
 
     def whoami(self) -> dict[str, str]:
         """Return the local TeamSpeak client's current IDs."""
+        self._remote_channel_id = None
+        self._remote_speakers = None
         lines, err_id, err_msg = self.command("whoami")
         if err_id != 0:
             raise RuntimeError(err_msg or f"whoami Fehler {err_id}")
@@ -397,6 +453,13 @@ class TeamSpeakClientQuery:
             self.clid = int(info.get("clid", "0")) or None
         except (TypeError, ValueError):
             self.clid = None
+
+        try:
+            cid = int(info.get("cid", "0"))
+            self._remote_channel_id = cid if cid > 0 else None
+        except (TypeError, ValueError):
+            self._remote_channel_id = None
+
         return info
 
     def current_channel(self) -> tuple[int | None, str]:

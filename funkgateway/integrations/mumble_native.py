@@ -64,6 +64,7 @@ class MumbleNativeClient(QObject):
         self._speaker_lock = threading.Lock()
         self._speaker_times = {}
         self._playback_speaker_times = {}
+        self._playback_retry_after = 0.0
         self._speaker_modes = {}
         self._own_tx_active = False
         self._certfile = ""
@@ -1060,6 +1061,9 @@ class MumbleNativeClient(QObject):
                                 with self._speaker_lock:
                                     self._playback_speaker_times.pop(session, None)
                                 if isinstance(stream, NativeAudioOutput):
+                                    self._playback_retry_after = (
+                                        time.monotonic() + 2.0
+                                    )
                                     self._close_playback()
                                 raise
             except Exception as exc:
@@ -1179,6 +1183,9 @@ class MumbleNativeClient(QObject):
             if self._playback_stream is not None or self._stop.is_set():
                 return
 
+            if time.monotonic() < self._playback_retry_after:
+                return
+
             if sys.platform.startswith("linux") and self._playback_device is None:
                 stream = NativeAudioOutput(
                     "mumble_native",
@@ -1196,7 +1203,9 @@ class MumbleNativeClient(QObject):
             try:
                 stream.start()
                 self._playback_stream = stream
+                self._playback_retry_after = 0.0
             except Exception:
+                self._playback_retry_after = time.monotonic() + 2.0
                 stream.close()
                 raise
 

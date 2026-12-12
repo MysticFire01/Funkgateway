@@ -111,7 +111,12 @@ class AudioBridge:
             chunk_bytes=4800
             while not self.stop_evt.is_set():
                 data=self.proc_in.stdout.read(chunk_bytes)
-                if not data: break
+                if not data:
+                    if not self.stop_evt.is_set():
+                        raise RuntimeError(
+                            "AudioBridge: Audioeingang unerwartet beendet."
+                        )
+                    break
                 count=len(data)//2
                 vals=struct.unpack("<"+"h"*count, data[:count*2])
                 clipped=0

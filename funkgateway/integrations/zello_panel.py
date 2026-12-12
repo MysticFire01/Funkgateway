@@ -3,6 +3,9 @@ Uses the official secure Channel API; audio streaming is not yet implemented.
 """
 
 from funkgateway.audio_latency import get_audio_latency
+from funkgateway.native_audio_output import NativeAudioOutput
+
+import sys
 import json
 import base64
 import struct
@@ -1428,11 +1431,45 @@ class ZelloPanel(QWidget):
         except Exception as exc:
             self.audio_status.setText("Opus-Dekodierung: "+str(exc))
 
+    def playback_ready(self):
+        """Check receive audio without changing the worker lifecycle."""
+        from funkgateway.native_audio_output import playback_output_ready
+
+        worker = getattr(self, "_audio_thread", None)
+
+        return bool(
+            worker is not None
+            and worker.is_alive()
+            and not self._audio_stop.is_set()
+            and playback_output_ready(
+                getattr(self, "_rx_playback_output", None)
+            )
+        )
+
     def _audio_worker(self):
+        self._rx_playback_output = None
         try:
-            import sounddevice as sd
             import audioop
-            with sd.RawOutputStream(samplerate=48000,channels=1,dtype="int16",latency=get_audio_latency().sounddevice_output()) as output:
+
+            if sys.platform.startswith("linux"):
+                playback = NativeAudioOutput(
+                    "zello",
+                    samplerate=48000,
+                    latency_ms=get_audio_latency().pacat_latency_ms(),
+                    write_timeout_ms=500,
+                )
+            else:
+                import sounddevice as sd
+
+                playback = sd.RawOutputStream(
+                    samplerate=48000,
+                    channels=1,
+                    dtype="int16",
+                    latency=get_audio_latency().sounddevice_output(),
+                )
+
+            with playback as output:
+                self._rx_playback_output = output
                 state=None
                 old_rate=None
                 while not self._audio_stop.is_set():
@@ -1449,6 +1486,8 @@ class ZelloPanel(QWidget):
                         output.write(self._scale_pcm(pcm,self._rx_gain_factor))
         except Exception as exc:
             self.audioError.emit(str(exc))
+        finally:
+            self._rx_playback_output = None
 
     def _set_rx_gain(self,value):
         self._rx_gain_factor=value/100

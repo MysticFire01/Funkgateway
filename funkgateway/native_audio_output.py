@@ -75,6 +75,25 @@ class NativeAudioOutput:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
 
+    def playback_ready(self):
+        """Check process readiness without waiting for lifecycle locks."""
+        if not self._lock.acquire(blocking=False):
+            return False
+
+        try:
+            proc = self._proc
+
+            return bool(
+                proc is not None
+                and proc.poll() is None
+                and proc.stdin is not None
+                and not proc.stdin.closed
+            )
+        except Exception:
+            return False
+        finally:
+            self._lock.release()
+
     def start(self):
         with self._lock:
             if self.active:
@@ -179,4 +198,21 @@ class NativeAudioOutput:
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()
+        return False
+
+
+def playback_output_ready(stream):
+    """Check native or SoundDevice playback availability."""
+    if stream is None:
+        return False
+
+    try:
+        if isinstance(stream, NativeAudioOutput):
+            return stream.playback_ready()
+
+        return bool(
+            not stream.closed
+            and stream.active
+        )
+    except Exception:
         return False

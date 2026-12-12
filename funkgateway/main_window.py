@@ -140,6 +140,19 @@ class MainWindow(QMainWindow):
         self.pending_id=False; self.last_id=time.monotonic(); self.last_route_check=0.0
         self.rx_was_active=False; self.rx_ignore_until=0.0
         self.roger_busy=False; self.roger_proc=None; self.roger_pending_token=0
+
+        # Independent VoIP-to-RF transmission session.
+        from funkgateway.voip_tx_session import VoipTxSession
+
+        self.voip_tx_session = VoipTxSession()
+        self.voip_roger_proc = None
+
+        # Cached speaker state: unknown until confirmed.
+        self.voip_roger_route_cache = (None, 0.0)
+        self.voip_speaker_cache = {
+            "teamspeak": (None, 0.0),
+            "mumble_external": (None, 0.0),
+        }
         self.last_roger_time=0.0
         self.outgoing_audio_active=False
         # Sink-input IDs that FunkGateway itself muted while Papagei mode
@@ -2121,6 +2134,9 @@ class MainWindow(QMainWindow):
             "TeamSpeak / Mumble / FRN automatisch auf FunkGateway_TX halten"
         )
         self.auto_route.setChecked(True)
+        self.auto_route.toggled.connect(
+            self._invalidate_voip_roger_routes
+        )
 
         self.stream_status=QLabel(
             "Noch kein Audioprogramm geprüft."
@@ -2285,6 +2301,90 @@ class MainWindow(QMainWindow):
         note=QLabel("Hardware-COS ist für eine kommende Version vorgesehen.\nDiese Option dient bereits zum Testen der Rufzeichen-Wartelogik.")
         f.addRow(self.cos_manual); f.addRow(note); self.tabs.addTab(w,"COS / Kanal")
 
+    def _build_voip_roger_settings(self, parent_layout):
+        group = QGroupBox("Rogerbeep – VoIP → Funk")
+        form = QFormLayout(group)
+
+        self.voip_roger_enabled = QCheckBox(
+            "VoIP-Rogerbeep aktivieren"
+        )
+        self.voip_roger_enabled.setChecked(False)
+        form.addRow(self.voip_roger_enabled)
+
+        self.voip_roger_platforms = {}
+
+        for key, label in (
+            ("teamspeak", "TeamSpeak 3"),
+            ("mumble_external", "Mumble extern"),
+            ("mumble_native", "Mumble nativ"),
+            ("frn", "FRN"),
+            ("zello", "Zello"),
+        ):
+            box = QCheckBox(label)
+            box.setChecked(True)
+            self.voip_roger_platforms[key] = box
+            form.addRow(box)
+
+        self.voip_roger_type = QComboBox()
+        self.voip_roger_type.addItems([
+            "CW K (-.-)",
+            "Kurzer Einzelton",
+            "Doppelton",
+            "Eigene WAV-Datei",
+        ])
+
+        def spin(minimum, maximum, default, suffix):
+            widget = QSpinBox()
+            widget.setRange(minimum, maximum)
+            widget.setValue(default)
+            widget.setSuffix(suffix)
+            return widget
+
+        self.voip_roger_delay = spin(0, 3000, 250, " ms")
+        self.voip_roger_tail = spin(0, 3000, 150, " ms")
+        self.voip_roger_freq = spin(300, 2000, 800, " Hz")
+        self.voip_roger_wpm = spin(5, 40, 20, " WPM")
+        self.voip_roger_volume = spin(1, 100, 70, " %")
+
+        self.voip_roger_wav = QLineEdit()
+        choose = QPushButton("WAV auswählen")
+        choose.clicked.connect(self.choose_voip_roger_wav)
+
+        row = QHBoxLayout()
+        row.addWidget(self.voip_roger_wav)
+        row.addWidget(choose)
+
+        form.addRow("Rogerbeep-Typ:", self.voip_roger_type)
+        form.addRow("Verzögerung:", self.voip_roger_delay)
+        form.addRow("PTT-Nachlauf:", self.voip_roger_tail)
+        form.addRow("Tonfrequenz:", self.voip_roger_freq)
+        form.addRow("CW-Geschwindigkeit:", self.voip_roger_wpm)
+        form.addRow("Lautstärke:", self.voip_roger_volume)
+        form.addRow("Eigene WAV-Datei:", row)
+
+        note = QLabel(
+            "Separater Rogerbeep nach einem VoIP-Durchgang. "
+            "Die PTT bleibt bis zum Ende des Rogerbeeps und "
+            "der eingestellten Nachlaufzeit aktiv. "
+            "Neue Sprache unterbricht den Rogerbeep. "
+            "Alle Schutzfunktionen behalten Vorrang."
+        )
+        note.setWordWrap(True)
+        form.addRow(note)
+
+        parent_layout.addRow(group)
+
+    def choose_voip_roger_wav(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "VoIP-Rogerbeep-WAV auswählen",
+            self.voip_roger_wav.text(),
+            "WAV-Dateien (*.wav *.WAV)",
+        )
+        if path:
+            self.voip_roger_wav.setText(path)
+            self.save_cfg()
+
     def build_roger(self):
         w=QWidget(); f=QFormLayout(w)
         self.rx_source=QComboBox()
@@ -2387,6 +2487,7 @@ class MainWindow(QMainWindow):
         f.addRow("",self._default_wav_hint_label())
         f.addRow(test); f.addRow(note)
         self.tabs.addTab(w,"RX / Rogerbeep")
+        self._build_voip_roger_settings(f)
 
     def build_ids(self):
         w=QWidget(); f=QFormLayout(w)
@@ -2624,6 +2725,9 @@ class MainWindow(QMainWindow):
         self.voip_parrot_guard_ms=QSpinBox(); self.voip_parrot_guard_ms.setRange(0,10000); self.voip_parrot_guard_ms.setValue(1200); self.voip_parrot_guard_ms.setSuffix(" ms")
         self.voip_parrot_auto_route=QCheckBox("VoIP-Client automatisch auf Papagei-RX/TX routen (empfohlen)")
         self.voip_parrot_auto_route.setChecked(True)
+        self.voip_parrot_auto_route.toggled.connect(
+            self._invalidate_voip_roger_routes
+        )
         self.voip_parrot_commander=QCheckBox("Channel Commander während Papagei-Rückgabe setzen")
         self.voip_parrot_commander.setChecked(False)
         self.voip_parrot_status=QLabel("Bereit")
@@ -3070,26 +3174,33 @@ class MainWindow(QMainWindow):
         return streams
 
     def _sink_name_to_id(self, name):
-        if not name: return ""
-        for sink_name,_desc in self._pactl_list_short("sink"):
-            if sink_name==name:
-                try:
-                    out=subprocess.check_output(["pactl","list","short","sinks"],text=True,stderr=subprocess.DEVNULL)
-                    for line in out.splitlines():
-                        parts=line.split()
-                        if len(parts)>=2 and parts[1]==name: return parts[0]
-                except Exception: pass
+        return self._audio_device_name_to_id(name, "sinks")
+
+    def _audio_device_name_to_id(self, name, device_type):
+        """Resolve a current audio device with one bounded query."""
+        if not name or device_type not in ("sinks", "sources"):
+            return ""
+
+        try:
+            out = subprocess.check_output(
+                ["pactl", "list", "short", device_type],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=0.5,
+            )
+
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] == name:
+                    return parts[0]
+
+        except Exception:
+            pass
+
         return ""
 
     def _source_name_to_id(self, name):
-        if not name: return ""
-        try:
-            out=subprocess.check_output(["pactl","list","short","sources"],text=True,stderr=subprocess.DEVNULL)
-            for line in out.splitlines():
-                parts=line.split()
-                if len(parts)>=2 and parts[1]==name: return parts[0]
-        except Exception: pass
-        return ""
+        return self._audio_device_name_to_id(name, "sources")
 
 
     def _pactl_default_device(self, kind):
@@ -3137,6 +3248,7 @@ class MainWindow(QMainWindow):
         PipeWire/Pulse IDs. Missing virtual devices are simply skipped until
         they exist; the next watchdog tick or mode/start action retries them.
         """
+        self._invalidate_voip_roger_routes()
         if shutil.which("pactl") is None:
             return 0
         mode=mode or self._mode()
@@ -3194,6 +3306,7 @@ class MainWindow(QMainWindow):
         to the destination required by the newly active operating mode.  This
         prevents a stale Papagei route from winning after a mode change.
         """
+        self._invalidate_voip_roger_routes()
         if (not self._is_voip_parrot_mode() or not self.voip_parrot_auto_route.isChecked()
                 or shutil.which("pactl") is None):
             return
@@ -3242,6 +3355,7 @@ class MainWindow(QMainWindow):
         the single source of truth and resolves current default/virtual device
         names afresh.
         """
+        self._invalidate_voip_roger_routes()
         self._voip_saved_sink_routes={}
         self._voip_saved_source_routes={}
         try:
@@ -3414,6 +3528,7 @@ class MainWindow(QMainWindow):
         return self._mode() in ("gateway","radio_parrot")
 
     def _operating_mode_changed(self, *_args):
+        self._invalidate_voip_roger_routes()
         mode=self._mode()
         # Remember whether this is a live Funk-Papagei -> Gateway transition.
         # The checkbox still contains the previous mode at this point because
@@ -6822,12 +6937,18 @@ class MainWindow(QMainWindow):
                         if marker != self.mumble_last_status:
                             self.log("Mumble: " + marker); self.mumble_last_status=marker
                     except Exception as e:
+                        self.voip_speaker_cache["mumble_external"] = (
+                            None, time.monotonic()
+                        )
                         marker=f"Mumble Status unklar – lokale Steuerung nicht lesbar ({e})"
                         self.mumble_status.setText(marker)
                         if marker != self.mumble_last_status:
                             self.log("Mumble: " + marker)
                             self.mumble_last_status=marker
                 else:
+                    self.voip_speaker_cache["mumble_external"] = (
+                        None, time.monotonic()
+                    )
                     self.mumble_status.setText("Mumble-Modul ausgeschaltet")
                     self.mumble_channel.setText("Aktiver Mumble-Channel: —")
                     self.mumble_speaker.setText("Aktueller Mumble-Sprecher: —")
@@ -6853,6 +6974,9 @@ class MainWindow(QMainWindow):
             self.ts_speaker.setText("Aktueller TeamSpeak-Sprecher: —")
             self.ts_last_status=None
             self.ts_last_speakers=None
+            self.voip_speaker_cache["teamspeak"] = (
+                None, time.monotonic()
+            )
             self.ts_last_channel=None
             self.ts_self_talking=False
             return
@@ -6929,6 +7053,10 @@ class MainWindow(QMainWindow):
                 self.log("TeamSpeak spricht: " + ", ".join(speakers))
             self.ts_last_status=status
             self.ts_last_speakers=speakers_tuple
+            self.voip_speaker_cache["teamspeak"] = (
+                self.ts_client.remote_speakers(),
+                time.monotonic()
+            )
             self.ts_last_channel=channel_state
         except Exception as e:
             msg=str(e)
@@ -6941,6 +7069,9 @@ class MainWindow(QMainWindow):
                 self.log(f"TeamSpeak-Modul nicht verfügbar: {msg}")
             self.ts_last_status=msg
             self.ts_last_speakers=None
+            self.voip_speaker_cache["teamspeak"] = (
+                None, time.monotonic()
+            )
             self.ts_last_channel=None
             self.ts_self_talking=False
             self.ts_commander_state=False
@@ -6969,6 +7100,50 @@ class MainWindow(QMainWindow):
             self.show_copyable_error("Mumble prüfen",str(e))
 
     def _apply_mumble_status(self,status):
+        # Cache only reliable remote speaker information.
+        speaker_errors = any(
+            str(error).startswith(("speakers:", "deaf:"))
+            for error in (status.get("detail_errors") or [])
+        )
+
+        names = None
+
+        if (
+            self.mumble_enabled.isChecked()
+            and status.get("connected") is True
+            and status.get("deaf") is False
+            and not speaker_errors
+            and isinstance(status.get("speakers"), (list, tuple))
+            and isinstance(status.get("user"), str)
+            and status["user"].strip()
+        ):
+            own_name = status["user"].strip().casefold()
+
+            names = tuple(
+                name.strip()
+                for name in status["speakers"]
+                if isinstance(name, str)
+                and name.strip()
+                and name.strip().casefold() != own_name
+            )
+
+            if any(
+                not isinstance(name, str)
+                for name in status["speakers"]
+            ):
+                names = None
+
+        stamp = time.monotonic()
+
+        self.voip_speaker_cache["mumble_external"] = (
+            names, stamp
+        )
+
+        self._mumble_roger_context = (
+            (own_name, stamp)
+            if names is not None else (None, 0.0)
+        )
+
         self.mumble_status.setText(self._mumble_local_status_text(status))
         if not status.get("connected"):
             self.mumble_channel.setText("Aktiver Mumble-Channel: —")
@@ -7289,7 +7464,7 @@ done"""
             return
 
         ensure_cfg()
-        self.venv_repair_log_path=Path.home()/".config/funkgateway-ui/venv-repair.log"
+        self.venv_repair_log_path=CFG_DIR/"venv-repair.log"
         self.venv_repair_log_handle=open(self.venv_repair_log_path,"w",encoding="utf-8")
         self.venv_repair_process=subprocess.Popen(
             [str(script)],
@@ -7573,6 +7748,7 @@ done"""
             self.mumble_muted_sink_inputs=ids
             for sid in ids:
                 try:
+                    self._invalidate_voip_roger_routes()
                     subprocess.run(
                         ["pactl","set-sink-input-mute",str(sid),"1"],
                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3
@@ -7590,6 +7766,7 @@ done"""
         self.mumble_muted_sink_inputs=[]
         for sid in ids:
             try:
+                self._invalidate_voip_roger_routes()
                 subprocess.run(
                     ["pactl","set-sink-input-mute",str(sid),"0"],
                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3
@@ -7909,6 +8086,7 @@ done"""
                 ["env","LC_ALL=C","pactl", "list", "sink-inputs"],
                 text=True,
                 stderr=subprocess.DEVNULL,
+                timeout=0.5,
             )
         except Exception:
             return []
@@ -7924,22 +8102,36 @@ done"""
                     "id": line.split("#", 1)[1].strip(),
                     "sink": "",
                     "app": "",
+                    "appid": "",
                     "binary": "",
                     "media": "",
                     "role": "",
                     "node": "",
                     "target": "",
                     "mute": False,
+                    "mute_known": False,
+                    "corked": None,
                 }
             elif current is not None:
                 if line.startswith("Sink:"):
                     current["sink"] = line.split(":", 1)[1].strip()
                 elif 'application.name = ' in line:
                     current["app"] = line.split("=", 1)[1].strip().strip('"')
+                elif line.startswith('application.id = '):
+                    current["appid"] = line.split("=", 1)[1].strip().strip('"')
                 elif 'application.process.binary = ' in line:
                     current["binary"] = line.split("=", 1)[1].strip().strip('"')
                 elif line.startswith("Mute:"):
-                    current["mute"] = line.split(":",1)[1].strip().lower() == "yes"
+                    value = line.split(":", 1)[1].strip().lower()
+                    current["mute"] = value == "yes"
+                    current["mute_known"] = value in ("yes", "no")
+                elif line.startswith("Corked:"):
+                    value = line.split(":", 1)[1].strip().lower()
+                    current["corked"] = (
+                        value == "yes"
+                        if value in ("yes", "no")
+                        else None
+                    )
                 elif 'media.name = ' in line:
                     current["media"] = line.split("=", 1)[1].strip().strip('"')
                 elif 'media.role = ' in line:
@@ -7958,6 +8150,7 @@ done"""
                 ["pactl", "list", "short", "sinks"],
                 text=True,
                 stderr=subprocess.DEVNULL,
+                timeout=0.5,
             )
             for line in out.splitlines():
                 parts = line.split()
@@ -8019,6 +8212,7 @@ done"""
 
     def route_stream_to_gateway(self, stream_id):
         """Move one active playback stream to FunkGateway_TX."""
+        self._invalidate_voip_roger_routes()
         if not self.ensure_gateway_sink():
             return False
         try:
@@ -8051,6 +8245,7 @@ done"""
         This intentionally targets only common radio/voice applications instead
         of blindly moving every desktop audio stream (e.g. Firefox or music).
         """
+        self._invalidate_voip_roger_routes()
         known = (
             "teamspeak", "ts3client", "mumble", "frn", "free radio network",
             "zello", "discord"
@@ -8126,6 +8321,7 @@ done"""
                     self.parrot_muted_voip_streams.discard(sid)
                     continue
                 try:
+                    self._invalidate_voip_roger_routes()
                     subprocess.run(
                         ["pactl","set-sink-input-mute",str(sid),"0"],
                         stdout=subprocess.DEVNULL,
@@ -8165,6 +8361,7 @@ done"""
                 continue
 
             try:
+                self._invalidate_voip_roger_routes()
                 subprocess.run(
                     ["pactl","set-sink-input-mute",sid,"1"],
                     stdout=subprocess.DEVNULL,
@@ -8194,6 +8391,7 @@ done"""
         if now-self.last_route_check < 1.5:
             return
         self.last_route_check=now
+        self.voip_roger_route_cache = (None, 0.0)
 
         mode=self._mode()
         route_enabled=True
@@ -8224,6 +8422,29 @@ done"""
         if mode!="gateway":
             return
         if not hasattr(self, "auto_route") or not self.auto_route.isChecked():
+            # Manual routing remains independent of Rogerbeep.
+            if (
+                hasattr(self, "voip_roger_enabled")
+                and self.voip_roger_enabled.isChecked()
+            ):
+                route_stamp = time.monotonic()
+                sink_id = self._funkgateway_sink_id()
+
+                if sink_id is not None:
+                    route_streams = self._read_sink_inputs()
+
+                    platforms = self._voip_roger_routed_platforms(
+                        streams=route_streams,
+                        sink_id=sink_id,
+                        cached_only=True,
+                    )
+
+                    self.voip_roger_route_cache = (
+                        frozenset(platforms)
+                        if platforms is not None else None,
+                        route_stamp,
+                    )
+
             return
 
         # Enforce playback and capture destinations for Gateway mode.
@@ -8238,11 +8459,16 @@ done"""
                 return
 
         changed=False
-        for stream in self._read_sink_inputs():
+        route_stamp = time.monotonic()
+        route_streams = self._read_sink_inputs()
+
+        for stream in route_streams:
             if not self._is_known_voip_stream(stream):
                 continue
 
             if stream.get("sink") != sink_id:
+                self.voip_roger_route_cache = (None, 0.0)
+                route_stamp = None
                 try:
                     subprocess.run(
                         ["pactl","move-sink-input",str(stream["id"]),"funkgateway_tx"],
@@ -8264,6 +8490,18 @@ done"""
         if changed:
             self.refresh_audio_streams()
             self._sync_parrot_voip_playback_mute()
+        elif route_stamp is not None:
+            platforms = self._voip_roger_routed_platforms(
+                streams=route_streams,
+                sink_id=sink_id,
+                cached_only=True,
+            )
+
+            self.voip_roger_route_cache = (
+                frozenset(platforms)
+                if platforms is not None else None,
+                route_stamp,
+            )
 
     def _source_hardware_ports(self, source_name):
         """Return [(port_name, description, availability)] for one Pulse/PipeWire source."""
@@ -8670,8 +8908,31 @@ done"""
         except Exception:
             return False
 
+    def _cancel_voip_tx_session(self, reason=""):
+        """Cancel VoIP transmission state without re-keying PTT."""
+        session = getattr(self, "voip_tx_session", None)
+        was_active = bool(session is not None and session.active)
+
+        if session is not None:
+            session.reset()
+
+        proc = getattr(self, "voip_roger_proc", None)
+        self.voip_roger_proc = None
+
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+            except Exception as e:
+                self.log(f"VoIP-Rogerbeep-Abbruch: {e}")
+
+        if was_active and reason:
+            self.log(f"VoIP-Sendesitzung beendet: {reason}")
+
     def _shutdown_ptt(self):
         """PTT sicher freigeben und Objekt schließen, ohne Nicht-Funk-Modi zu belasten."""
+        self._invalidate_voip_roger_routes()
+        self._cancel_voip_tx_session("PTT-Hardwareabschaltung")
         ptt=getattr(self, "ptt", None)
         if ptt is not None:
             try:
@@ -8689,6 +8950,7 @@ done"""
             self.tx_lbl.setText("● PTT AUS")
 
     def create_ptt(self):
+        self._invalidate_voip_roger_routes()
         if not self._ptt_mode_allowed():
             self._shutdown_ptt()
             self.log("PTT-Initialisierung in PC-/VoIP-Modus blockiert.")
@@ -8744,6 +9006,8 @@ done"""
         self.log(f"Selbstrücklauf-Schutz gestartet nach {kind}: RX→VoIP für neue RX-Starts {ms} ms geschützt (Standard: 3500 ms).")
 
     def set_ptt(self,on):
+        if not on:
+            self._cancel_voip_tx_session("PTT AUS")
         # PC-User und VoIP-Papagei dürfen niemals Funk-PTT ansteuern.
         if not self._ptt_mode_allowed():
             if getattr(self, "ptt", None) is not None:
@@ -8849,6 +9113,270 @@ done"""
             return "teamspeak"
         return ""
 
+    @staticmethod
+    def _voip_roger_platform(stream):
+        """Identify a playback platform independently of the VOX filter."""
+        appid = str(stream.get("appid") or "").strip().lower()
+        app = str(stream.get("app") or "").strip().lower()
+        media = str(stream.get("media") or "").strip().lower()
+        binary = str(stream.get("binary") or "").strip().lower()
+
+        native_ids = {
+            "org.funkgateway.mumble_native": "mumble_native",
+            "org.funkgateway.frn": "frn",
+            "org.funkgateway.zello": "zello",
+        }
+
+        native_names = {
+            "funkgateway-mumble-rx": "mumble_native",
+            "funkgateway-frn-rx": "frn",
+            "funkgateway-zello-rx": "zello",
+        }
+
+        if appid in native_ids:
+            return native_ids[appid]
+
+        if binary == "pacat" and app == media:
+            if app in native_names:
+                return native_names[app]
+
+        # Never mistake unidentified gateway helper streams
+        # for external voice applications.
+        if (
+            appid.startswith("org.funkgateway.")
+            or app.startswith("funkgateway")
+            or binary in ("pacat", "parec", "paplay")
+        ):
+            return None
+
+        desc = " ".join((appid, app, binary))
+
+        if "teamspeak" in desc or "ts3client" in desc:
+            return "teamspeak"
+
+        if "mumble" in desc:
+            return "mumble_external"
+
+        return None
+
+    def _voip_roger_routed_platforms(
+        self, streams=None, sink_id=None, *, cached_only=False
+    ):
+        """Identify eligible playback platforms on FunkGateway TX.
+
+        A set contains identified, unmuted playback platforms.
+        None indicates ambiguous or unavailable routing information.
+        This does not establish actual speech activity.
+        """
+        try:
+            if cached_only:
+                if sink_id is None or streams is None:
+                    return None
+            else:
+                if sink_id is None:
+                    sink_id = self._funkgateway_sink_id()
+
+                if sink_id is None:
+                    return None
+
+                if streams is None:
+                    streams = self._read_sink_inputs()
+
+            if not streams:
+                return None
+
+            platforms = set()
+
+            for stream in streams:
+                if not stream.get("sink"):
+                    return None
+
+                if str(stream["sink"]) != str(sink_id):
+                    continue
+
+                if stream.get("mute_known") is not True:
+                    return None
+
+                if stream.get("mute") is True:
+                    continue
+
+                corked = stream.get("corked")
+
+                if corked is None:
+                    return None
+
+                if corked is True:
+                    continue
+
+                platform = self._voip_roger_platform(stream)
+
+                if platform is None:
+                    return None
+
+                platforms.add(platform)
+
+            return platforms
+
+        except Exception:
+            return None
+
+    def _invalidate_voip_roger_routes(self, *_args):
+        """Discard cached routing information without system queries."""
+        self.voip_roger_route_cache = (None, 0.0)
+
+    def _voip_roger_cached_routes(self):
+        """Return recent TX routing data without system queries."""
+        if self._mode() != "gateway" or not self.bridge:
+            return None
+
+        platforms, stamp = getattr(
+            self, "voip_roger_route_cache", (None, 0.0)
+        )
+
+        age = time.monotonic() - stamp
+
+        if platforms is None or not 0 <= age <= 2.5:
+            return None
+
+        return set(platforms)
+
+    def _voip_speaker_snapshot(self):
+        """Return cached speaker states without network queries.
+
+        True: active remote speaker or pending receive audio.
+        False: no current speaker detected.
+        None: status unavailable or receive audio disabled.
+        """
+        from funkgateway.native_audio_output import playback_output_ready
+
+        now = time.monotonic()
+
+        result = {
+            "teamspeak": None,
+            "mumble_external": None,
+            "mumble_native": None,
+            "frn": None,
+            "zello": None,
+        }
+
+        # External clients: accept only sufficiently recent data.
+        for key, enabled, max_age in (
+            ("teamspeak", self.ts_enabled, 2.0),
+            ("mumble_external", self.mumble_enabled, 3.0),
+        ):
+            if not enabled.isChecked():
+                continue
+
+            names, stamp = self.voip_speaker_cache.get(
+                key, (None, 0.0)
+            )
+
+            if (
+                names is not None
+                and 0 <= now - stamp <= max_age
+            ):
+                result[key] = bool(names)
+
+        # Native Mumble.
+        try:
+            panel = getattr(self, "mumble_native_panel", None)
+            client = panel.client if panel is not None else None
+
+            if (
+                client is not None
+                and client.connected
+                and not client._stop.is_set()
+                and client._playback_enabled
+                and playback_output_ready(client._playback_stream)
+                and client._playback_volume > 0
+            ):
+                result["mumble_native"] = bool(
+                    client.active_playback_speakers()
+                )
+        except Exception:
+            result["mumble_native"] = None
+
+        # Native FRN: speaker state and pending audio.
+        try:
+            panel = getattr(self, "frn_panel", None)
+            client = panel.client if panel is not None else None
+
+            if (
+                panel is not None
+                and panel.connected
+                and client is not None
+                and client.cfg.audio_enabled
+                and not client.stop_evt.is_set()
+                and not client.local_deaf
+                and playback_output_ready(client.output_stream)
+            ):
+                result["frn"] = bool(
+                    panel.talker_name
+                    or not client.play_queue.empty()
+                )
+        except Exception:
+            result["frn"] = None
+
+        # Native Zello: stream state and pending audio.
+        try:
+            panel = getattr(self, "zello_panel", None)
+
+            if (
+                panel is not None
+                and panel.connected
+                and panel.channel_online
+                and not panel._rx_deafened
+                and not panel._audio_stop.is_set()
+                and panel._audio_thread is not None
+                and panel._audio_thread.is_alive()
+                and panel.playback_ready()
+            ):
+                result["zello"] = bool(
+                    panel.talker_name
+                    or panel._streams
+                    or not panel._audio_queue.empty()
+                )
+        except Exception:
+            result["zello"] = None
+
+        return result
+
+    def _cache_live_mumble_speakers(self, speakers):
+        """Reuse live speakers with validated recent connection context."""
+        now = time.monotonic()
+
+        own_name, stamp = getattr(
+            self, "_mumble_roger_context", (None, 0.0)
+        )
+
+        previous, previous_stamp = self.voip_speaker_cache.get(
+            "mumble_external", (None, 0.0)
+        )
+
+        names = None
+
+        if (
+            self.mumble_enabled.isChecked()
+            and own_name
+            and 0 <= now - stamp <= 3.0
+            and previous is not None
+            and 0 <= now - previous_stamp <= 3.0
+            and isinstance(speakers, (list, tuple))
+            and all(
+                isinstance(name, str) and name.strip()
+                for name in speakers
+            )
+        ):
+            names = tuple(
+                name.strip()
+                for name in speakers
+                if name.strip().casefold() != own_name
+            )
+
+        self.voip_speaker_cache["mumble_external"] = (
+            names, now
+        )
+
     def _confirmed_voip_speakers_now(self, kinds):
         """Query live speaker state for VoIP clients currently on FunkGateway_TX."""
         confirmed=[]
@@ -8877,9 +9405,15 @@ done"""
             if hasattr(self,"mumble_enabled") and self.mumble_enabled.isChecked():
                 try:
                     speakers=self.mumble_local.talking_users()
+                    self._cache_live_mumble_speakers(speakers)
+
                     if speakers:
                         confirmed.extend([f"Mumble: {x}" for x in speakers])
                 except Exception as e:
+                    self._mumble_roger_context = (None, 0.0)
+                    self.voip_speaker_cache["mumble_external"] = (
+                        None, time.monotonic()
+                    )
                     errors.append(f"Mumble: {e}")
             else:
                 errors.append("Mumble-Modul ist ausgeschaltet")
@@ -8889,9 +9423,19 @@ done"""
                 try:
                     self._configure_teamspeak()
                     speakers=self.ts_client.speakers()
+
+                    # Reuse validated remote speaker information.
+                    self.voip_speaker_cache["teamspeak"] = (
+                        self.ts_client.remote_speakers(),
+                        time.monotonic(),
+                    )
+
                     if speakers:
                         confirmed.extend([f"TeamSpeak: {x}" for x in speakers])
                 except Exception as e:
+                    self.voip_speaker_cache["teamspeak"] = (
+                        None, time.monotonic()
+                    )
                     errors.append(f"TeamSpeak: {e}")
             else:
                 errors.append("TeamSpeak-Modul ist ausgeschaltet")
@@ -8930,6 +9474,336 @@ done"""
         if errors:
             detail += " (" + "; ".join(errors) + ")"
         return False,detail
+
+    def _voip_roger_context_allowed(self):
+        """Check operating and protection state without system queries."""
+        now = time.monotonic()
+
+        return bool(
+            self._mode() == "gateway"
+            and self.bridge
+            and getattr(self, "_failed_audio_bridge", None) is not self.bridge
+            and self.ptt
+            and self.tx
+            and self.tx_since is not None
+            and now - self.tx_since < self.tot.value()
+            and self.voip_roger_enabled.isChecked()
+            and not self.protection_muted
+            and not self.protection_announcement_busy
+            and not self.rf_exclusive_active
+            and not self.roger_busy
+            and not self.parrot_enabled.isChecked()
+            and not self.tx_source_hint
+            and self.active_tx_kind == "voip"
+            and not (
+                self.mumble_room_guard_until
+                and now < self.mumble_room_guard_until
+            )
+        )
+
+    def _voip_roger_active_platforms(self):
+        """Identify confirmed speech on eligible routed platforms."""
+        routes = self._voip_roger_cached_routes()
+
+        if not routes:
+            return set()
+
+        snapshot = self._voip_speaker_snapshot()
+
+        if any(snapshot.get(key) is None for key in routes):
+            return set()
+
+        active = {
+            key for key in routes
+            if snapshot.get(key) is True
+        }
+
+        if any(
+            key not in self.voip_roger_platforms
+            or not self.voip_roger_platforms[key].isChecked()
+            for key in active
+        ):
+            return set()
+
+        return active
+
+    def _stop_voip_roger_playback(self):
+        """Stop only the independent VoIP Rogerbeep process."""
+        proc = self.voip_roger_proc
+        self.voip_roger_proc = None
+
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+
+    def _prepare_voip_roger_file(self):
+        """Prepare audio independently of the conventional RF Rogerbeep."""
+        kind = self.voip_roger_type.currentText()
+        target = Path(ROGER_FILE).with_name("voip_roger.wav")
+        freq = self.voip_roger_freq.value()
+
+        if kind == "CW K (-.-)":
+            make_cw("K", target, self.voip_roger_wpm.value(), freq)
+        elif kind == "Kurzer Einzelton":
+            make_roger_tone(target, "single", freq)
+        elif kind == "Doppelton":
+            make_roger_tone(target, "double", freq)
+        elif kind == "Eigene WAV-Datei":
+            target = Path(self.voip_roger_wav.text().strip())
+        else:
+            raise RuntimeError("Unbekannter VoIP-Rogerbeep-Typ.")
+
+        if not target.is_file():
+            raise RuntimeError("Keine gueltige VoIP-Rogerbeep-WAV.")
+
+        return target
+
+    def _voip_roger_release(self, reason=""):
+        """End the session without ever re-keying the transmitter."""
+        self._cancel_voip_tx_session(reason)
+
+        if self.tx and self.active_tx_kind == "voip":
+            self.set_ptt(False)
+
+    def _schedule_voip_roger_tick(self):
+        session = self.voip_tx_session
+        token = session.generation
+
+        QTimer.singleShot(
+            50, lambda t=token: self._voip_roger_tick(t)
+        )
+
+    def _voip_roger_tick(self, token):
+        session = self.voip_tx_session
+
+        if not session.valid_generation(token):
+            return
+
+        try:
+            if not self._voip_roger_context_allowed():
+                self._voip_roger_release("Schutz oder Betriebsart")
+                return
+
+            if session.audio_active:
+                return
+
+            now = time.monotonic()
+            routes = self._voip_roger_cached_routes()
+            snapshot = self._voip_speaker_snapshot()
+
+            if routes is None:
+                self._voip_roger_release("Routingstatus unbekannt")
+                return
+
+            relevant = session.platforms | routes
+
+            # Platform permissions apply to session participants,
+            # not to unrelated silent playback streams.
+            if any(
+                key not in self.voip_roger_platforms
+                or not self.voip_roger_platforms[key].isChecked()
+                for key in session.platforms
+            ):
+                self._voip_roger_release(
+                    "Rogerbeep fuer Sendeplattform deaktiviert"
+                )
+                return
+
+            # Monitor every relevant speaker, including platforms
+            # whose own Rogerbeep permission is disabled.
+            if any(
+                key not in self.voip_roger_platforms
+                or snapshot.get(key) is None
+                for key in relevant
+            ):
+                self._voip_roger_release("Sprecherstatus nicht eindeutig")
+                return
+
+            if session.phase == "waiting":
+                if not session.due(now):
+                    self._schedule_voip_roger_tick()
+                    return
+
+                if any(snapshot.get(key) is True for key in relevant):
+                    if now >= session.deadline + 3.0:
+                        self._voip_roger_release(
+                            "Sprecherstatus blieb aktiv"
+                        )
+                        return
+
+                    self._schedule_voip_roger_tick()
+                    return
+
+                if session.roger_started:
+                    self._voip_roger_release(
+                        "Kein neuer bestaetigter Audiodurchgang"
+                    )
+                    return
+
+                sink = self.target_sink.currentData()
+
+                if not sink:
+                    self._voip_roger_release("Kein Funkgeraete-Ausgang")
+                    return
+
+                path = self._prepare_voip_roger_file()
+                volume = int(
+                    65536 * self.voip_roger_volume.value() / 100
+                )
+
+                if not session.start_roger():
+                    self._voip_roger_release("Ungueltiger Roger-Zustand")
+                    return
+
+                self.voip_roger_proc = subprocess.Popen(
+                    [
+                        "paplay",
+                        get_audio_latency().pacat_argument(),
+                        f"--device={sink}",
+                        f"--volume={volume}",
+                        str(path),
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+
+                self.log(
+                    "VoIP-Rogerbeep gestartet: "
+                    + ", ".join(sorted(session.platforms))
+                )
+
+            elif session.phase == "roger":
+                if any(snapshot.get(key) is True for key in relevant):
+                    self._stop_voip_roger_playback()
+                    session.resume(set(), confirmed_audio=False)
+                    session.silence()
+                    session.wait_for_roger(
+                        now, self.voip_roger_delay.value()
+                    )
+                    self._schedule_voip_roger_tick()
+                    return
+
+                proc = self.voip_roger_proc
+
+                if proc is None:
+                    self._voip_roger_release("Wiedergabeprozess fehlt")
+                    return
+
+                result = proc.poll()
+
+                if result is not None:
+                    self.voip_roger_proc = None
+
+                    if result != 0:
+                        self._voip_roger_release(
+                            f"Wiedergabefehler: {result}"
+                        )
+                        return
+
+                    session.finish_roger(
+                        now, self.voip_roger_tail.value()
+                    )
+
+            elif session.phase == "tail":
+                if any(snapshot.get(key) is True for key in relevant):
+                    session.resume(set(), confirmed_audio=False)
+                    session.silence()
+                    session.wait_for_roger(
+                        now, self.voip_roger_delay.value()
+                    )
+                    self._schedule_voip_roger_tick()
+                    return
+
+                if session.due(now):
+                    self._voip_roger_release("Rogerbeep abgeschlossen")
+                    return
+
+            else:
+                return
+
+            self._schedule_voip_roger_tick()
+
+        except Exception as exc:
+            self.log(f"VoIP-Rogerbeep-Fehler: {exc}")
+            self._voip_roger_release("Wiedergabe- oder Statusfehler")
+
+    def _try_arm_voip_tx_session(self):
+        """Recognize delayed speaker state during existing VoIP audio."""
+        if not self.outgoing_audio_active:
+            return
+
+        if self.voip_tx_session.active:
+            return
+
+        if not self._voip_roger_context_allowed():
+            return
+
+        self._update_voip_tx_session(True)
+
+    def _update_voip_tx_session(self, active):
+        """Return True when the session owns the audio-end PTT decision."""
+        session = self.voip_tx_session
+
+        if not self._voip_roger_context_allowed():
+            self._cancel_voip_tx_session()
+            return False
+
+        if active:
+            platforms = self._voip_roger_active_platforms()
+
+            if not platforms:
+                self._cancel_voip_tx_session()
+                return False
+
+            if session.active:
+                self._stop_voip_roger_playback()
+                session.resume(platforms)
+            else:
+                session.begin(platforms, time.monotonic())
+
+            return False
+
+        if not session.active:
+            return False
+
+        if session.phase != "speech":
+            return True
+
+        session.silence()
+
+        if session.wait_for_roger(
+            time.monotonic(), self.voip_roger_delay.value()
+        ):
+            self._schedule_voip_roger_tick()
+            return True
+
+        return False
+
+    def _on_bridge_audio_activity(self, active):
+        bridge = self.bridge
+
+        if bridge is None or self.sender() is not bridge.signals:
+            return
+
+        if getattr(self, "_failed_audio_bridge", None) is bridge:
+            return
+
+        self.on_audio_activity(active)
+
+    def _on_bridge_audio_error(self, error):
+        bridge = self.bridge
+
+        if bridge is None or self.sender() is not bridge.signals:
+            return
+
+        self._failed_audio_bridge = bridge
+        self.outgoing_audio_active = False
+        self._invalidate_voip_roger_routes()
+        self._cancel_voip_tx_session("AudioBridge-Fehler")
+
+        if self.tx and self.active_tx_kind == "voip":
+            self.set_ptt(False)
+
+        self.log(f"Audiofehler: {error}")
 
     def on_audio_activity(self,active):
         if hasattr(self,"parrot_enabled") and self.parrot_enabled.isChecked():
@@ -8972,7 +9846,20 @@ done"""
                 return
             self.voip_hf_last_decision=""
             self.active_tx_kind=self.tx_source_hint or "voip"
-        self.set_ptt(active)
+
+            # Preserve the existing PTT admission and voice filter.
+            self.set_ptt(True)
+
+            if self.voip_tx_session.active:
+                self._stop_voip_roger_playback()
+
+            self._update_voip_tx_session(True)
+            return
+
+        if self._update_voip_tx_session(False):
+            return
+
+        self.set_ptt(False)
 
     def on_tx_clipping(self,percent):
         percent=int(percent)
@@ -10131,6 +11018,7 @@ done"""
 
     def start_gateway(self):
 
+        self._invalidate_voip_roger_routes()
         self.ensure_gateway_sink()
         if hasattr(self, "auto_route") and self.auto_route.isChecked():
             self.auto_route_known_apps()
@@ -10143,8 +11031,14 @@ done"""
             self.bridge.signals.level.connect(self.meter.setValue)
             self.bridge.signals.db_level.connect(lambda db:self.tx_db_label.setText(f"TX Eingang: {db:.1f} dBFS"))
             self.bridge.signals.clipping.connect(self.on_tx_clipping)
-            self.bridge.signals.activity.connect(self.on_audio_activity)
-            self.bridge.signals.error.connect(lambda e:self.log(f"Audiofehler: {e}")); self.bridge.start()
+            self._failed_audio_bridge = None
+            self.bridge.signals.activity.connect(
+                self._on_bridge_audio_activity
+            )
+            self.bridge.signals.error.connect(
+                self._on_bridge_audio_error
+            )
+            self.bridge.start()
 
             if self.rx_detector: self.rx_detector.stop()
             self.rx_detector=None
@@ -10187,6 +11081,8 @@ done"""
         except Exception as e: self.show_copyable_error("Start fehlgeschlagen",str(e))
 
     def stop_gateway(self,preserve_dtmf=False):
+        self._invalidate_voip_roger_routes()
+        self._cancel_voip_tx_session("Gateway gestoppt")
         self._sync_native_mumble_radio_tx(False)
         self._stop_parrot_capture()
         self.ts_commander_wanted=False
@@ -10212,6 +11108,8 @@ done"""
         self.log("Gateway gestoppt.")
 
     def emergency(self):
+        self._invalidate_voip_roger_routes()
+        self._cancel_voip_tx_session("NOT-AUS / TOT")
         self._sync_native_mumble_radio_tx(False)
         self.ts_commander_wanted=False
         self._set_big_rx_status(False)
@@ -10483,6 +11381,7 @@ done"""
             self.log(f"TOT: maximale Sendezeit überschritten nach {tx_duration:.1f} s. Aktiv auf FunkGateway_TX: {detail}")
             self.emergency()
             QMessageBox.warning(self,"TOT","Maximale Sendezeit erreicht. PTT wurde abgeschaltet. Details stehen im Protokoll.")
+        self._try_arm_voip_tx_session()
         self._return_guard_tick(now)
         self._dtmf_tick(now)
         self._try_send_pending_id(now)
@@ -10527,6 +11426,18 @@ done"""
         "rx_hysteresis_db":self.rx_hysteresis.value(),"rx_min_signal_ms":self.rx_min_signal.value(),"rx_ignore_after_roger_ms":self.rx_ignore_after_roger.value(),
         "roger_min_free_ms":self.roger_min_free.value(),"roger_cooldown_ms":self.roger_cooldown.value(),"diagnostic_mode":self.diagnostic_mode.isChecked(),
         "verbose_log":self.verbose_log.isChecked(),
+        "voip_roger_enabled":self.voip_roger_enabled.isChecked(),
+        "voip_roger_platforms":{
+            key:box.isChecked()
+            for key,box in self.voip_roger_platforms.items()
+        },
+        "voip_roger_type":self.voip_roger_type.currentText(),
+        "voip_roger_delay":self.voip_roger_delay.value(),
+        "voip_roger_tail":self.voip_roger_tail.value(),
+        "voip_roger_freq":self.voip_roger_freq.value(),
+        "voip_roger_wpm":self.voip_roger_wpm.value(),
+        "voip_roger_volume":self.voip_roger_volume.value(),
+        "voip_roger_wav":self.voip_roger_wav.text(),
         "roger_type":self.roger_type.currentText(),"roger_delay":self.roger_delay.value(),"roger_freq":self.roger_freq.value(),"roger_wpm":self.roger_wpm.value(),
         "roger_volume":self.roger_volume.value(),"roger_wav":self.roger_wav.text(),"id_file":self.id_file.text(),"id_interval":self.id_interval.value(),"id_record_seconds":self.id_record_seconds.value(),
         "id_auto":self.id_auto.isChecked(),"id_wait_free":self.id_wait_free.isChecked(),"id_free_wait_ms":self.id_free_wait_ms.value(),"cw_text":self.cw_text.text(),
@@ -10733,6 +11644,50 @@ done"""
             if i>=0: self.roger_type.setCurrentIndex(i)
             self.roger_delay.setValue(d.get("roger_delay",250)); self.roger_freq.setValue(d.get("roger_freq",800)); self.roger_wpm.setValue(d.get("roger_wpm",20))
             self.roger_volume.setValue(d.get("roger_volume",70)); self.roger_wav.setText(d.get("roger_wav",""))
+
+            # Independent VoIP-to-RF Rogerbeep configuration.
+            self.voip_roger_enabled.setChecked(
+                d.get("voip_roger_enabled", False) is True
+            )
+
+            platforms = d.get("voip_roger_platforms", {})
+            if not isinstance(platforms, dict):
+                platforms = {}
+
+            for key, box in self.voip_roger_platforms.items():
+                value = platforms.get(key, True)
+                box.setChecked(
+                    value if isinstance(value, bool) else True
+                )
+
+            kind = d.get("voip_roger_type", "CW K (-.-)")
+            index = (
+                self.voip_roger_type.findText(kind)
+                if isinstance(kind, str) else -1
+            )
+            self.voip_roger_type.setCurrentIndex(
+                index if index >= 0 else 0
+            )
+
+            for widget, key, default in (
+                (self.voip_roger_delay, "voip_roger_delay", 250),
+                (self.voip_roger_tail, "voip_roger_tail", 150),
+                (self.voip_roger_freq, "voip_roger_freq", 800),
+                (self.voip_roger_wpm, "voip_roger_wpm", 20),
+                (self.voip_roger_volume, "voip_roger_volume", 70),
+            ):
+                value = d.get(key, default)
+                if (
+                    type(value) is not int
+                    or not widget.minimum() <= value <= widget.maximum()
+                ):
+                    value = default
+                widget.setValue(value)
+
+            wav_path = d.get("voip_roger_wav", "")
+            self.voip_roger_wav.setText(
+                wav_path if isinstance(wav_path, str) else ""
+            )
             self.id_file.setText(d.get("id_file","")); self.id_interval.setValue(d.get("id_interval",10))
             self.id_record_seconds.setValue(d.get("id_record_seconds",8)); self.id_auto.setChecked(d.get("id_auto",True)); self.id_wait_free.setChecked(d.get("id_wait_free",True)); self.id_free_wait_ms.setValue(int(d.get("id_free_wait_ms",1500) or 1500)); self.cw_text.setText(d.get("cw_text","")); self._wanted_sink=d.get("target_sink")
             self.ts_enabled.setChecked(bool(d.get("ts_enabled",False)))
