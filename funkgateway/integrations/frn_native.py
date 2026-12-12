@@ -16,6 +16,8 @@ GPL-3.0-or-later
 """
 from __future__ import annotations
 
+from funkgateway.audio_latency import get_audio_latency
+
 import ctypes
 import ctypes.util
 import html
@@ -557,7 +559,7 @@ class FrnNativeClient:
             channels=1,
             dtype="int16",
             device=self.cfg.audio_output,
-            latency="low",
+            latency=get_audio_latency().sounddevice_output(),
         )
         self.output_stream.start()
 
@@ -623,7 +625,7 @@ class FrnNativeClient:
                 raise RuntimeError("Audio/Codec ist nicht initialisiert.")
             if self.cfg.pulse_audio_input:
                 self.input_proc = subprocess.Popen([
-                    "parec", "--latency-msec=30", f"--device={self.cfg.pulse_audio_input}",
+                    "parec", get_audio_latency().parec_argument(), f"--device={self.cfg.pulse_audio_input}",
                     "--format=s16le", f"--rate={FRN_SAMPLE_RATE}", "--channels=1",
                 ], stdout=subprocess.PIPE)
                 self.signals.log.emit(
@@ -656,7 +658,7 @@ class FrnNativeClient:
                     channels=1,
                     dtype="int16",
                     device=self.cfg.audio_input,
-                    latency="low",
+                    latency=get_audio_latency().sounddevice_input(),
                 )
                 self.input_stream.start()
                 self.signals.log.emit("FRN TX-Audio gestartet.")

@@ -1,3 +1,5 @@
+
+from funkgateway.audio_latency import get_audio_latency
 import os
 import math
 import array
@@ -391,6 +393,12 @@ class MainWindow(QMainWindow):
 
         self._first_start = not CFG_FILE.exists()
         self.load_cfg()
+
+        from funkgateway.audio_latency import set_audio_latency
+        self._active_audio_latency = set_audio_latency(
+            self._audio_latency_from_ui()
+        )
+
         if self._first_start:
             self._load_banner_pixmap()
             self._banner_enabled_changed(self.banner_enabled.isChecked())
@@ -2135,7 +2143,118 @@ class MainWindow(QMainWindow):
         f.addRow(self.auto_route)
         f.addRow("",self.stream_status)
 
+        self._build_audio_latency_settings(f)
+
         self.tabs.addTab(w,"Audio-Automatik")
+
+    def _build_audio_latency_settings(self, parent_layout):
+        """Create the central audio latency configuration controls."""
+        from PySide6.QtWidgets import QGroupBox
+        from funkgateway.audio_latency import (
+            MIN_LATENCY_MS,
+            MAX_LATENCY_MS,
+            AudioLatencyConfig,
+        )
+
+        group = QGroupBox("Erweiterte Audiolatenzen")
+        form = QFormLayout(group)
+
+        self.audio_latency_controls = {}
+
+        definitions = (
+            ("sd_input", "SoundDevice-Aufnahme:", True),
+            ("sd_output", "SoundDevice-Wiedergabe:", True),
+            ("parec", "Parec-Aufnahme:", False),
+            ("pacat", "Pacat-Wiedergabe:", False),
+        )
+
+        for key, label, sounddevice in definitions:
+            mode = QComboBox()
+
+            if sounddevice:
+                mode.addItem("Low – niedrige Gerätelatenz", "low")
+                mode.addItem("High – erhöhte Stabilität", "high")
+            else:
+                mode.addItem("Standard – 60 ms", "default")
+
+            mode.addItem("Benutzerdefiniert", "custom")
+
+            value = QSpinBox()
+            value.setRange(MIN_LATENCY_MS, MAX_LATENCY_MS)
+            value.setSuffix(" ms")
+            value.setValue(60)
+            value.setEnabled(False)
+
+            row = QHBoxLayout()
+            row.addWidget(mode, 1)
+            row.addWidget(value)
+
+            mode.currentIndexChanged.connect(
+                lambda _index, m=mode, v=value:
+                    v.setEnabled(m.currentData() == "custom")
+            )
+
+            self.audio_latency_controls[key] = (mode, value)
+            form.addRow(label, row)
+
+        reset = QPushButton("Latenz-Standardwerte wiederherstellen")
+        reset.clicked.connect(
+            lambda _checked=False:
+                self._set_audio_latency_ui(AudioLatencyConfig())
+        )
+        form.addRow(reset)
+
+        note = QLabel(
+            "Niedrige Latenzen können die Sprachübertragung beschleunigen. "
+            "Zu kleine Werte können jedoch Audioaussetzer verursachen. "
+            "Die tatsächlich erreichbare Latenz hängt von der Hardware "
+            "und dem Audiosystem ab. "
+            "Geänderte Einstellungen werden nach dem Speichern "
+            "und einem Neustart von FunkGateway wirksam. "
+            "Laufende Audioverbindungen bleiben unverändert."
+        )
+        note.setWordWrap(True)
+        form.addRow("", note)
+
+        self.audio_latency_group = group
+        parent_layout.addRow(group)
+
+    def _audio_latency_from_ui(self):
+        from funkgateway.audio_latency import AudioLatencyConfig
+
+        data = {}
+
+        for key, (mode, value) in self.audio_latency_controls.items():
+            data[key + "_mode"] = mode.currentData()
+            data[key + "_ms"] = value.value()
+
+        return AudioLatencyConfig.from_dict(data)
+
+    def _set_audio_latency_ui(self, config):
+        from funkgateway.audio_latency import AudioLatencyConfig
+
+        if not isinstance(config, AudioLatencyConfig):
+            config = AudioLatencyConfig.from_dict(config)
+
+        data = config.to_dict()
+
+        for key, (mode, value) in self.audio_latency_controls.items():
+            old_mode_block = mode.blockSignals(True)
+            old_value_block = value.blockSignals(True)
+
+            try:
+                index = mode.findData(data[key + "_mode"])
+
+                if index >= 0:
+                    mode.setCurrentIndex(index)
+
+                value.setValue(data[key + "_ms"])
+                value.setEnabled(mode.currentData() == "custom")
+
+            finally:
+                mode.blockSignals(old_mode_block)
+                value.blockSignals(old_value_block)
+
 
     def build_ptt(self):
         w=QWidget(); f=QFormLayout(w)
@@ -2777,7 +2896,7 @@ class MainWindow(QMainWindow):
         guard_until=0.0
         try:
             self.voip_parrot_proc=subprocess.Popen([
-                "parec",f"--device={cfg['source']}","--format=s16le","--rate=48000","--channels=1"
+                "parec",get_audio_latency().parec_argument(),f"--device={cfg['source']}","--format=s16le","--rate=48000","--channels=1"
             ],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             while not self.voip_parrot_stop.is_set():
                 data=self.voip_parrot_proc.stdout.read(chunk_bytes)
@@ -2843,7 +2962,7 @@ class MainWindow(QMainWindow):
                 play_env=os.environ.copy()
                 play_env["PULSE_SINK"]="funkgateway_voip_parrot"
                 self.voip_parrot_play_proc=subprocess.Popen([
-                    "paplay","--device=funkgateway_voip_parrot",str(self.voip_parrot_temp_file)
+                    "paplay",get_audio_latency().pacat_argument(),"--device=funkgateway_voip_parrot",str(self.voip_parrot_temp_file)
                 ],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,env=play_env)
 
                 # PipeWire/PulseAudio compatibility fallback: some setups ignore
@@ -4025,7 +4144,7 @@ class MainWindow(QMainWindow):
         self.pc_mic_monitor_stop=threading.Event()
         try:
             proc=subprocess.Popen([
-                "parec",f"--device={source}","--raw","--format=s16le",
+                "parec",get_audio_latency().parec_argument(),f"--device={source}","--raw","--format=s16le",
                 "--rate=16000","--channels=1"
             ],stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)
         except Exception as e:
@@ -4170,6 +4289,7 @@ class MainWindow(QMainWindow):
 
         cmd=[
             "parec",
+            get_audio_latency().parec_argument(),
             f"--device={source}",
             "--file-format=wav",
             "--rate=48000",
@@ -4243,6 +4363,7 @@ class MainWindow(QMainWindow):
             self.pc_parrot_proc=subprocess.Popen(
                 [
                     "paplay",
+                    get_audio_latency().pacat_argument(),
                     f"--device={self.pc_parrot_output_device}",
                     str(self.pc_parrot_file),
                 ],
@@ -5375,7 +5496,7 @@ class MainWindow(QMainWindow):
             self.active_tx_kind="protection"
             self.set_ptt(True)
             proc=subprocess.Popen(
-                ["paplay",f"--device={sink}",str(p)],
+                ["paplay",get_audio_latency().pacat_argument(),f"--device={sink}",str(p)],
                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL
             )
             self.protection_announcement_proc=proc
@@ -9065,7 +9186,7 @@ done"""
 
         try:
             proc=subprocess.Popen(
-                ["parec",f"--device={src}","--format=s16le","--rate=48000","--channels=1"],
+                ["parec",get_audio_latency().parec_argument(),f"--device={src}","--format=s16le","--rate=48000","--channels=1"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 bufsize=0
@@ -9443,7 +9564,7 @@ done"""
                 pa_volume=int(65536*volume/100)
                 self.roger_busy=True
                 proc_r=subprocess.Popen(
-                    ["paplay",f"--device={sink}",f"--volume={pa_volume}",str(path)],
+                    ["paplay",get_audio_latency().pacat_argument(),f"--device={sink}",f"--volume={pa_volume}",str(path)],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                 )
                 self.log(f"Papagei: Rogerbeep in gleicher PTT gestartet: {self.roger_type.currentText()}")
@@ -9959,7 +10080,7 @@ done"""
             volume=max(1,min(100,self.roger_volume.value()))
             pa_volume=int(65536*volume/100)
             self.roger_proc=subprocess.Popen([
-                "paplay",f"--device={sink}",f"--volume={pa_volume}",str(path)
+                "paplay",get_audio_latency().pacat_argument(),f"--device={sink}",f"--volume={pa_volume}",str(path)
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.log(f"Rogerbeep über HF gestartet: {self.roger_type.currentText()}")
             QTimer.singleShot(50,self._poll_roger)
@@ -10139,10 +10260,10 @@ done"""
                 raise RuntimeError("Kein Funkgeräte-Ausgang für isolierte Papagei-Wiedergabe gewählt.")
             # IMPORTANT: bypass FunkGateway_TX.monitor entirely.  That monitor
             # contains the mixed application audio, including TeamSpeak.
-            proc=subprocess.Popen(["paplay",f"--device={sink}",str(path)])
+            proc=subprocess.Popen(["paplay",get_audio_latency().pacat_argument(),f"--device={sink}",str(path)])
             self.log(f"Papagei-Isolation: interne {kind}-WAV direkt zum Funkgeräte-Ausgang gesendet.")
         else:
-            proc=subprocess.Popen(["paplay","--device=funkgateway_tx",str(path)])
+            proc=subprocess.Popen(["paplay",get_audio_latency().pacat_argument(),"--device=funkgateway_tx",str(path)])
         def clear_hint():
             if proc.poll() is None:
                 QTimer.singleShot(100,clear_hint)
@@ -10188,6 +10309,7 @@ done"""
             proc=subprocess.Popen(
                 [
                     "parec",
+                    get_audio_latency().parec_argument(),
                     f"--device={source}",
                     "--format=s16le",
                     f"--rate={rate}",
@@ -10263,7 +10385,7 @@ done"""
     def preview_id(self):
         p=self.id_file.text().strip()
         if not p or not Path(p).exists(): QMessageBox.warning(self,"Rufzeichen","Bitte zuerst eine gültige Rufzeichendatei auswählen oder aufnehmen."); return
-        subprocess.Popen(["paplay",p])
+        subprocess.Popen(["paplay",get_audio_latency().pacat_argument(),p])
 
     def _id_channel_busy(self):
         return bool(
@@ -10369,6 +10491,9 @@ done"""
         self._parrot_tick(now)
 
     def save_cfg(self):
+        if getattr(self, "_config_loading", False):
+            return
+
         ensure_cfg(); data={"operating_mode":self.operating_mode.currentData(),
         "theme_mode":self.theme_mode.currentText(),"color_scheme":self.color_scheme.currentText(),"mode_colors":self.mode_colors.isChecked(),
         "banner_enabled":self.banner_enabled.isChecked(),"banner_path":self.banner_path.text(),
@@ -10487,6 +10612,7 @@ done"""
         "parrot_beacon_enabled":self.parrot_beacon_enabled.isChecked(),"parrot_beacon_file":self.parrot_beacon_file.text(),
         "parrot_beacon_interval":self.parrot_beacon_interval.value(),"parrot_beacon_free_wait_ms":self.parrot_beacon_free_wait_ms.value(),
         "parrot_beacon_lead_ms":self.parrot_beacon_lead_ms.value(),"parrot_beacon_tail_ms":self.parrot_beacon_tail_ms.value()}
+        data["audio_latency"] = self._audio_latency_from_ui().to_dict()
         if hasattr(self,"frn_panel"):
             data["frn"]=self.frn_panel.to_config()
         if hasattr(self,"zello_panel"):
@@ -10496,10 +10622,31 @@ done"""
         except Exception: pass
 
     def load_cfg(self):
+        """Prevent configuration writes during restoration."""
+        if getattr(self, "_config_loading", False):
+            return
+
+        self._config_loading = True
+
+        try:
+            self._load_cfg_impl()
+        finally:
+            self._config_loading = False
+
+    def _load_cfg_impl(self):
+        from funkgateway.audio_latency import AudioLatencyConfig
+
         self._wanted_sink=None; self._wanted_rx_source=None
-        if not CFG_FILE.exists(): return
+
+        if not CFG_FILE.exists():
+            self._set_audio_latency_ui(AudioLatencyConfig())
+            return
+
         try:
             d=json.loads(CFG_FILE.read_text(encoding="utf-8"))
+            self._set_audio_latency_ui(
+                AudioLatencyConfig.from_dict(d.get("audio_latency"))
+            )
             mode=str(d.get("operating_mode","gateway") or "gateway")
             mi=self.operating_mode.findData(mode)
             if mi>=0:

@@ -7,6 +7,8 @@ import subprocess
 import threading
 import time
 
+from funkgateway.audio_latency import get_audio_latency
+
 
 class NativeAudioOutput:
     """Named PCM playback stream with independent process ownership."""
@@ -22,7 +24,7 @@ class NativeAudioOutput:
         platform,
         samplerate=48000,
         device="@DEFAULT_SINK@",
-        latency_ms=60,
+        latency_ms=None,
         write_timeout_ms=500,
     ):
         if platform not in self.STREAM_NAMES:
@@ -31,7 +33,11 @@ class NativeAudioOutput:
         self.platform = platform
         self.samplerate = int(samplerate)
         self.device = str(device or "@DEFAULT_SINK@")
-        self.latency_ms = int(latency_ms)
+        self.latency_ms = (
+            get_audio_latency().pacat_latency_ms()
+            if latency_ms is None
+            else int(latency_ms)
+        )
         self.write_timeout_ms = int(write_timeout_ms)
 
         if not 50 <= self.write_timeout_ms <= 5000:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from funkgateway.audio_latency import get_audio_latency
+
 import audioop
 import math
 import subprocess
@@ -669,7 +671,7 @@ class MumbleNativeClient(QObject):
         proc = None
         try:
             proc = subprocess.Popen(
-                ["parec", "--latency-msec=30", "--device=funkgateway_rx_source", "--raw",
+                ["parec", get_audio_latency().parec_argument(), "--device=funkgateway_rx_source", "--raw",
                  "--format=s16le", "--rate=48000", "--channels=1"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
             self._rf_proc = proc
@@ -1181,7 +1183,7 @@ class MumbleNativeClient(QObject):
                 stream = NativeAudioOutput(
                     "mumble_native",
                     samplerate=48000,
-                    latency_ms=60,
+                    latency_ms=get_audio_latency().pacat_latency_ms(),
                     write_timeout_ms=500,
                 )
             else:
@@ -1189,7 +1191,7 @@ class MumbleNativeClient(QObject):
                     return
                 stream = sd.RawOutputStream(
                     samplerate=48000, channels=1, dtype="int16",
-                    device=self._playback_device, latency="low",
+                    device=self._playback_device, latency=get_audio_latency().sounddevice_output(),
                 )
             try:
                 stream.start()
@@ -1265,7 +1267,7 @@ class MumbleNativeClient(QObject):
             rate_state = None
             with sd.RawInputStream(
                 samplerate=rate, blocksize=block, channels=1, dtype="int16",
-                device=self._capture_device, latency="low",
+                device=self._capture_device, latency=get_audio_latency().sounddevice_input(),
             ) as stream:
                 while not self._capture_stop.is_set() and not self._stop.is_set():
                     data, _overflow = stream.read(block)

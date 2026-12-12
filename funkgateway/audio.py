@@ -1,4 +1,6 @@
 """PulseAudio/PipeWire routing and audio-triggered PTT/RX detection."""
+
+from funkgateway.audio_latency import get_audio_latency
 import math, struct, subprocess, threading, time
 from collections import deque
 from PySide6.QtCore import QObject, Signal
@@ -101,10 +103,10 @@ class AudioBridge:
         active=False
         try:
             self.proc_in=subprocess.Popen([
-                "parec", "--latency-msec=30", "--device=funkgateway_tx.monitor", "--format=s16le",
+                "parec", get_audio_latency().parec_argument(), "--device=funkgateway_tx.monitor", "--format=s16le",
                 "--rate=48000", "--channels=1"], stdout=subprocess.PIPE)
             self.proc_out=subprocess.Popen([
-                "pacat", "--playback", "--latency-msec=60", f"--device={self.target_sink}",
+                "pacat", "--playback", get_audio_latency().pacat_argument(), f"--device={self.target_sink}",
                 "--format=s16le", "--rate=48000", "--channels=1"], stdin=subprocess.PIPE)
             chunk_bytes=4800
             while not self.stop_evt.is_set():
@@ -299,11 +301,11 @@ class RxActivityDetector:
         last_keep=0.0
         try:
             self.proc=subprocess.Popen([
-                "parec", "--latency-msec=30", f"--device={self.source}", "--format=s16le",
+                "parec", get_audio_latency().parec_argument(), f"--device={self.source}", "--format=s16le",
                 "--rate=48000", "--channels=1"
             ], stdout=subprocess.PIPE)
             self.proc_out=subprocess.Popen([
-                "pacat", "--playback", "--latency-msec=60", "--device=funkgateway_rx",
+                "pacat", "--playback", get_audio_latency().pacat_argument(), "--device=funkgateway_rx",
                 "--format=s16le", "--rate=48000", "--channels=1"
             ], stdin=subprocess.PIPE)
             chunk_bytes=4800  # 50 ms @ 48 kHz / 16-bit mono

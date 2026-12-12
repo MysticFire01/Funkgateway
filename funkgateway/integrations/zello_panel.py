@@ -1,6 +1,8 @@
 """Native Zello Friends & Family channel connection panel (initial alpha).
 Uses the official secure Channel API; audio streaming is not yet implemented.
 """
+
+from funkgateway.audio_latency import get_audio_latency
 import json
 import base64
 import struct
@@ -843,7 +845,7 @@ class ZelloPanel(QWidget):
                     pass
             self._tx_input=sd.RawInputStream(samplerate=16000,channels=1,
                                              dtype="int16",blocksize=320,
-                                             callback=callback,latency=0.030)
+                                             callback=callback,latency=get_audio_latency().sounddevice_input())
             self._tx_input.start()
             self._tx_timer.start()
             self.tx_status.setText("Zello TX: Mikrofon sendet")
@@ -1430,7 +1432,7 @@ class ZelloPanel(QWidget):
         try:
             import sounddevice as sd
             import audioop
-            with sd.RawOutputStream(samplerate=48000,channels=1,dtype="int16",latency=0.060) as output:
+            with sd.RawOutputStream(samplerate=48000,channels=1,dtype="int16",latency=get_audio_latency().sounddevice_output()) as output:
                 state=None
                 old_rate=None
                 while not self._audio_stop.is_set():
