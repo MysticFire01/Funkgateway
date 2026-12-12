@@ -2,6 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+if ! command -v git >/dev/null 2>&1; then
+    echo "FEHLER: Git fehlt. Bitte zuerst Git installieren." >&2
+    exit 2
+fi
+
 if ! /usr/bin/python3 -c 'import Ice; print(Ice.stringVersion())' >/dev/null 2>&1; then
     echo "FEHLER: System-Python kann Python-Ice nicht laden." >&2
     exit 2

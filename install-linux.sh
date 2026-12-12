@@ -24,26 +24,27 @@ install_each() {
 case "$PM" in
  apt)
    sudo apt-get update
-   sudo apt-get install -y python3 python3-venv python3-pip python3-serial      pulseaudio-utils libportaudio2 libsndfile1 libgsm1 libopus0 libgl1 libegl1      libx11-6 libxtst6 libxext6 libxkbcommon-x11-0      libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1      libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 qrencode
+   sudo apt-get install -y git python3 python3-venv python3-pip python3-serial      libc++1 libc++abi1 pulseaudio-utils libportaudio2 libsndfile1 libgsm1 libopus0 libgl1 libegl1      libx11-6 libxtst6 libxext6 libxkbcommon-x11-0      libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1      libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 qrencode
    sudo apt-get install -y openssh-client gpiod python3-libgpiod python3-zeroc-ice zeroc-ice-slice || true
    ;;
  dnf)
-   install_each python3 python3-pip python3-pyserial pulseaudio-utils portaudio libsndfile gsm opus      libX11 libXtst libXext libxkbcommon-x11 qrencode openssh-clients
+   install_each git python3 python3-pip python3-pyserial pulseaudio-utils portaudio libsndfile gsm opus      libX11 libXtst libXext libxkbcommon-x11 qrencode openssh-clients
    ;;
  pacman)
    sudo pacman -Sy --noconfirm
-   install_each python python-pip python-pyserial libpulse portaudio libsndfile gsm opus      libx11 libxtst libxext libxkbcommon-x11 qrencode openssh
+   install_each git python python-pip python-pyserial libpulse portaudio libsndfile gsm opus      libx11 libxtst libxext libxkbcommon-x11 qrencode openssh
    ;;
  zypper)
    sudo zypper --non-interactive refresh || true
-   install_each python3 python3-pip python3-pyserial libpulse0 libportaudio2 libsndfile1 libgsm1 libopus0      libX11-6 libXtst6 libXext6 libxkbcommon-x11-0 qrencode openssh
+   install_each git python3 python3-pip python3-pyserial libpulse0 libportaudio2 libsndfile1 libgsm1 libopus0      libX11-6 libXtst6 libXext6 libxkbcommon-x11-0 qrencode openssh
    ;;
  *)
    echo "WARNUNG: Kein unterstützter Paketmanager erkannt."
-   echo "Systempakete bitte manuell installieren: Python3/venv/pip, pyserial, pactl/parec/pacat/paplay, PortAudio, libsndfile, libgsm, X11/XTest, Qt/XCB und qrencode."
+   echo "Systempakete bitte manuell installieren: Git, Python3/venv/pip, pyserial, pactl/parec/pacat/paplay, PortAudio, libsndfile, libgsm, X11/XTest, Qt/XCB und qrencode."
    ;;
 esac
 
+command -v git >/dev/null 2>&1 || { echo "FEHLER: git fehlt"; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "FEHLER: python3 fehlt"; exit 1; }
 if ! python3 -m venv --help >/dev/null 2>&1; then
   echo "FEHLER: Python-venv fehlt. Bitte das venv-Paket deiner Distribution installieren."
