@@ -44,7 +44,7 @@ case "$PM" in
    ;;
 esac
 
-command -v git >/dev/null 2>&1 || { echo "FEHLER: git fehlt"; exit 1; }
+git --version >/dev/null 2>&1 || { echo "FEHLER: git fehlt"; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "FEHLER: python3 fehlt"; exit 1; }
 if ! python3 -m venv --help >/dev/null 2>&1; then
   echo "FEHLER: Python-venv fehlt. Bitte das venv-Paket deiner Distribution installieren."

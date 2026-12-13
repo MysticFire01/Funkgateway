@@ -118,6 +118,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git python3 python3-venv python3-pip python3-serial      libc++1 libc++abi1 pulseaudio-utils libportaudio2 libsndfile1 libgsm1 libopus0 libgl1 libegl1      libx11-6 libxtst6 libxext6 libxkbcommon-x11-0      libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1      libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 qrencode libstdc++6 espeak ffmpeg libsecret-1-0 ca-certificates
           sudo apt-get install -y python3-zeroc-ice zeroc-ice-slice openssh-client gpiod python3-libgpiod || true
+          git --version >/dev/null 2>&1 || {{ echo "FEHLER: Git fehlt oder funktioniert nicht."; exit 1; }}
           if [[ ! -d .venv ]]; then python3 -m venv --system-site-packages .venv; fi
           .venv/bin/python -m pip install --upgrade pip setuptools wheel
           .venv/bin/python -m pip install "PySide6>=6.5,<6.9" "sounddevice>=0.4,<0.7" "soundfile>=0.12,<0.14" "pyserial>=3.5,<4" "pynput>=1.7,<2" "opuslib==3.0.1" "protobuf==3.20.3" "cryptography>=43,<46" "keyring>=24,<27" "git+https://github.com/azlux/pymumble.git@8755c7d41b8f1f91402a6218c413121b64bdce33"
