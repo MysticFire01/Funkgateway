@@ -104,6 +104,7 @@ class BackupExportWorker(QThread):
             )
 
             report["encrypted_size"] = len(blob)
+            report["zello_requested"] = options.include_zello
 
         except BackupError:
             self.failed.emit(

@@ -151,9 +151,41 @@ class BackupZelloArchiveTests(unittest.TestCase):
 
     def test_missing_credentials_reported(self):
         self.backend.get_password.return_value = None
+        report = {}
 
-        with self.assertRaises(ZelloCredentialError):
-            self.create()
+        blob = create_backup(
+            self.source,
+            self.PASSWORD,
+            "test",
+            include_zello=True,
+            zello_backend=self.backend,
+            report_callback=report.update,
+        )
+
+        _, files = open_backup(blob, self.PASSWORD)
+
+        self.assertIn("config.json", files)
+        self.assertNotIn(ZELLO_CREDENTIALS_FILE, files)
+        self.assertFalse(report["has_zello_credentials"])
+
+    def test_unconfigured_zello_empty_keyring_archive(self):
+        self.backend.get_password.return_value = None
+
+        config = self.source / "config.json"
+        config.write_bytes(b'{"zello":{"username":""}}')
+
+        blob = create_backup(
+            self.source,
+            self.PASSWORD,
+            "test",
+            include_zello=True,
+            zello_backend=self.backend,
+        )
+
+        _, files = open_backup(blob, self.PASSWORD)
+
+        self.assertIn("config.json", files)
+        self.assertNotIn(ZELLO_CREDENTIALS_FILE, files)
 
     def test_mismatched_username_rejected(self):
         files = self.files()

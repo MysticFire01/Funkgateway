@@ -669,13 +669,8 @@ def collect_backup_snapshot(
             backend=zello_backend,
         )
 
-        if credentials is None:
-            raise ZelloCredentialError(
-                "Keine gespeicherten Zello-Zugangsdaten vorhanden. "
-                "Sicherung ohne Zello-Zugangsdaten moeglich."
-            )
-
-        files[ZELLO_CREDENTIALS_FILE] = credentials
+        if credentials is not None:
+            files[ZELLO_CREDENTIALS_FILE] = credentials
 
     build_manifest(
         files,

@@ -70,6 +70,23 @@ class BackupGuiIntegrationTests(unittest.TestCase):
             message,
         )
 
+    def test_requested_zello_missing_message(self):
+        message = format_backup_report(
+            self.report(
+                zello_requested=True,
+                has_zello_credentials=False,
+            )
+        )
+
+        self.assertIn(
+            "keine gespeicherten Zello-Zugangsdaten",
+            message,
+        )
+        self.assertIn(
+            "erfolgreich erstellt",
+            message,
+        )
+
     def test_zello_included(self):
         message = format_backup_report(
             self.report(has_zello_credentials=True)

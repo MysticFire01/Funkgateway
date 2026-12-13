@@ -64,6 +64,17 @@ def format_backup_report(report):
         ),
     ]
 
+    if (
+        report.get("zello_requested")
+        and not report.get("has_zello_credentials")
+    ):
+        lines.extend([
+            "",
+            "Hinweis: Es waren keine gespeicherten "
+            "Zello-Zugangsdaten vorhanden. "
+            "Die übrige Datensicherung wurde erfolgreich erstellt.",
+        ])
+
     warnings = report.get("warnings", [])
 
     if warnings:

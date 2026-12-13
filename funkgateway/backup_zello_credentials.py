@@ -109,14 +109,6 @@ def export_zello_credentials(
     if not include:
         return None
 
-    if (
-        not isinstance(expected_username, str)
-        or not expected_username.strip()
-    ):
-        raise ZelloCredentialError(
-            "Zello-Benutzername erforderlich."
-        )
-
     backend = _get_backend(backend)
 
     try:
@@ -132,6 +124,14 @@ def export_zello_credentials(
 
     if stored is None:
         return None
+
+    if (
+        not isinstance(expected_username, str)
+        or not expected_username.strip()
+    ):
+        raise ZelloCredentialError(
+            "Zello-Benutzername erforderlich."
+        )
 
     if not isinstance(stored, str):
         raise ZelloCredentialError(
