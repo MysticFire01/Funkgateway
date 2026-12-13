@@ -60,7 +60,7 @@ class CM108PTT(PTTBase):
         level = int((not on) if self.invert else on)
         subprocess.run(["cm108", "-H", self.dev, "-P", str(self.gpio),
                         "-L", str(level)], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
 
 
 class GPIOPTT(PTTBase):

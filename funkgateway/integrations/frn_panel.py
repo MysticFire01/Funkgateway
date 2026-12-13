@@ -451,6 +451,10 @@ class FrnPanel(QWidget):
             self.chat_recipient.view().verticalScrollBar().setValue(scroll)
 
     def connect_frn(self):
+        owner = self.window()
+        if getattr(owner, "_restore_transmission_blocked", False):
+            return
+
         try: cfg=self._cfg()
         except Exception as e: QMessageBox.warning(self,'FRN',str(e)); return
         if self.client:self.client.stop()
@@ -570,6 +574,10 @@ class FrnPanel(QWidget):
         self._reset_session_view(); self._update_status()
 
     def _reconnect_pending_room(self):
+        owner = self.window()
+        if getattr(owner, "_restore_transmission_blocked", False):
+            return
+
         if not self._room_switch_active or not self._pending_room:
             self._room_switch_reconnect_scheduled=False
             return

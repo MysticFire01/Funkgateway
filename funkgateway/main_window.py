@@ -131,8 +131,10 @@ class AnalogSMeter(QWidget):
 class MainWindow(QMainWindow):
     parrotCommanderRequested = Signal(bool, str)
 
-    def __init__(self):
+    def __init__(self, *, restored_startup=False):
         super().__init__()
+        self._restored_startup = bool(restored_startup)
+        self._restore_transmission_blocked = self._restored_startup
         self.setWindowTitle(f"{APP_NAME} {VERSION}")
         self.resize(980, 720)
         self.setMinimumSize(720, 520)
@@ -396,6 +398,25 @@ class MainWindow(QMainWindow):
         self.live_status_bar.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         central_layout.addWidget(self.live_status_bar,0)
 
+        if self._restored_startup:
+            self.restore_notice = QWidget()
+            notice_layout = QHBoxLayout(self.restore_notice)
+            notice_text = QLabel(
+                "Einstellungen wiederhergestellt – "
+                "Betrieb noch nicht freigegeben."
+            )
+            notice_text.setWordWrap(True)
+            self.restore_notice_text = notice_text
+            notice_layout.addWidget(notice_text, 1)
+            self.restore_release_btn = QPushButton(
+                "Betrieb freigeben"
+            )
+            self.restore_release_btn.clicked.connect(
+                self._show_restore_release_dialog
+            )
+            notice_layout.addWidget(self.restore_release_btn)
+            central_layout.addWidget(self.restore_notice, 0)
+
         self.tabs=QTabWidget()
         central_layout.addWidget(self.tabs,1)
         self.setCentralWidget(central)
@@ -463,20 +484,24 @@ class MainWindow(QMainWindow):
         self.log(f"FunkGateway {VERSION} gestartet.")
 
         self.tick_timer=QTimer(self); self.tick_timer.timeout.connect(self.tick)
-        self.tick_timer.start(250)
+        if not self._restored_startup:
+            self.tick_timer.start(250)
         self.integration_timer=QTimer(self); self.integration_timer.timeout.connect(self.poll_integrations)
-        self.integration_timer.start(750)
+        if not self._restored_startup:
+            self.integration_timer.start(750)
         self.start_status_timer=QTimer(self); self.start_status_timer.timeout.connect(self.update_start_status)
         # Dashboard-Zustände (Mikrofon/Papagei/RX/TX) sollen sichtbar live
         # reagieren. 500 ms ist schnell genug für die Anzeige, ohne das UI zu fluten.
         self.start_status_timer.start(500)
         self.rx_hw_port_watchdog_timer=QTimer(self)
         self.rx_hw_port_watchdog_timer.timeout.connect(self._watch_rx_hardware_port)
-        self.rx_hw_port_watchdog_timer.start(1000)
+        if not self._restored_startup:
+            self.rx_hw_port_watchdog_timer.start(1000)
         self.pc_hw_port_watchdog_timer=QTimer(self)
         self.pc_hw_port_watchdog_timer.timeout.connect(self._watch_pc_hardware_port)
-        self.pc_hw_port_watchdog_timer.start(1000)
-        if hasattr(self,"update_check_start") and self.update_check_start.isChecked():
+        if not self._restored_startup:
+            self.pc_hw_port_watchdog_timer.start(1000)
+        if not self._restored_startup and hasattr(self,"update_check_start") and self.update_check_start.isChecked():
             QTimer.singleShot(2500,lambda:self.check_for_updates(quiet=True))
 
     def big(self,text):
@@ -1034,9 +1059,24 @@ class MainWindow(QMainWindow):
         selftest_btn=QPushButton("Selbsttest / Diagnose")
         selftest_btn.clicked.connect(lambda:self.run_self_test(show_dialog=True))
 
-        backup_btn=QPushButton("Konfiguration sichern")
+        self.encrypted_backup_btn=QPushButton(
+            "Vollständige verschlüsselte Sicherung erstellen …"
+        )
+        self.encrypted_backup_btn.clicked.connect(
+            self.export_encrypted_backup
+        )
+
+        self.backup_status_label=QLabel(
+            "Noch keine Sicherung in dieser Sitzung erstellt."
+        )
+        self.backup_status_label.setWordWrap(True)
+        self.backup_status_label.setTextFormat(
+            Qt.TextFormat.PlainText
+        )
+
+        backup_btn=QPushButton("JSON-Export (unverschlüsselt)")
         backup_btn.clicked.connect(self.export_config_backup)
-        restore_btn=QPushButton("Konfiguration wiederherstellen")
+        restore_btn=QPushButton("JSON-Import")
         restore_btn.clicked.connect(self.import_config_backup)
         backup_row=QHBoxLayout()
         backup_row.addWidget(backup_btn)
@@ -1059,7 +1099,17 @@ class MainWindow(QMainWindow):
         diag_btn.clicked.connect(self.create_diagnostic_bundle)
 
         mf.addRow(selftest_btn)
-        mf.addRow("Konfiguration:",backup_row)
+        mf.addRow(self.encrypted_backup_btn)
+
+        self.encrypted_restore_btn = QPushButton(
+            "Datensicherung wiederherstellen …"
+        )
+        self.encrypted_restore_btn.clicked.connect(
+            self.import_encrypted_backup
+        )
+        mf.addRow(self.encrypted_restore_btn)
+        mf.addRow("",self.backup_status_label)
+        mf.addRow("Ältere Sicherungen:",backup_row)
         mf.addRow("Profil:",self.profile_combo)
         mf.addRow("",profile_actions)
         mf.addRow(diag_btn)
@@ -1193,6 +1243,208 @@ class MainWindow(QMainWindow):
             self.log(f"Profil gelöscht: {path.stem}")
         except Exception as e:
             self.show_copyable_error("Profil löschen",str(e))
+
+    def export_encrypted_backup(self):
+        """Create an encrypted backup without stopping the gateway."""
+
+        from .backup_dialog import BackupExportDialog
+        from .backup_export_worker import BackupExportWorker
+        from .config_backup import collect_backup_snapshot
+        from PySide6.QtCore import QSettings
+
+        if getattr(self, "_backup_export_busy", False):
+            return
+
+        if getattr(self, "_shutdown_in_progress", False):
+            return
+
+        if getattr(self, "_config_loading", False):
+            QMessageBox.warning(
+                self,
+                "Datensicherung",
+                "Die Konfiguration wird momentan geladen."
+            )
+            return
+
+        standard_target = (
+            Path.home() / ".config" / "funkgateway-ui"
+        )
+
+        dialog = BackupExportDialog(
+            self,
+            version=VERSION,
+            allow_zello=(CFG_DIR == standard_target),
+        )
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        options = dialog.take_options()
+
+        if options is None:
+            return
+
+        self._backup_export_busy = True
+        self._backup_export_result = None
+        self._backup_export_worker = None
+
+        self.encrypted_backup_btn.setEnabled(False)
+
+        self.backup_status_label.setText(
+            "Sicherungsbestand wird vorbereitet ..."
+        )
+
+        try:
+            if (
+                options.include_zello
+                and CFG_DIR != standard_target
+            ):
+                raise RuntimeError(
+                    "Schlüsselbundexport deaktiviert."
+                )
+
+            if getattr(self, "_config_loading", False):
+                raise RuntimeError(
+                    "Konfiguration wird geladen."
+                )
+
+            self.save_cfg()
+
+            if hasattr(self, "mumble_native_panel"):
+                settings = self.mumble_native_panel.settings
+                settings.sync()
+
+                if settings.status() != QSettings.Status.NoError:
+                    raise RuntimeError(
+                        "Mumble-Einstellungen nicht gespeichert."
+                    )
+
+            snapshot = collect_backup_snapshot(
+                CFG_DIR,
+                include_assets=True,
+                include_zello=options.include_zello,
+            )
+
+            worker = BackupExportWorker(
+                CFG_DIR,
+                options,
+                VERSION,
+                parent=self,
+                snapshot=snapshot,
+            )
+
+            self._backup_export_worker = worker
+
+            worker.phase_changed.connect(
+                self._backup_export_phase
+            )
+            worker.succeeded.connect(
+                self._backup_export_succeeded
+            )
+            worker.failed.connect(
+                self._backup_export_failed
+            )
+            worker.finished.connect(
+                self._backup_export_finished
+            )
+
+            worker.start()
+
+        except Exception:
+            self._backup_export_result = (
+                False,
+                "Der Sicherungsbestand konnte nicht "
+                "sicher vorbereitet werden."
+            )
+
+            self._backup_export_finished()
+
+    def _backup_export_phase(self, phase):
+        self.backup_status_label.setText(phase)
+
+    def _backup_export_succeeded(self, report):
+        self._backup_export_result = (True, report)
+
+    def _backup_export_failed(self, message):
+        self._backup_export_result = (False, message)
+
+    def _backup_export_finished(self):
+        """Release worker resources only after its completion."""
+
+        from .backup_messages import format_backup_report
+
+        worker = getattr(
+            self, "_backup_export_worker", None
+        )
+
+        if worker is not None and worker.isRunning():
+            return
+
+        self._backup_export_worker = None
+        self._backup_export_busy = False
+
+        self.encrypted_backup_btn.setEnabled(True)
+
+        if worker is not None:
+            worker.deleteLater()
+
+        result = getattr(
+            self, "_backup_export_result", None
+        )
+
+        self._backup_export_result = None
+
+        if result is None:
+            result = (
+                False,
+                "Die Datensicherung wurde nicht bestätigt."
+            )
+
+        success, value = result
+
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("FunkGateway-Datensicherung")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+
+        if success:
+            warnings = value.get("warnings", [])
+
+            self.backup_status_label.setText(
+                "Sicherung erstellt – Hinweise vorhanden."
+                if warnings
+                else "Sicherung erfolgreich erstellt."
+            )
+
+            dialog.setIcon(
+                QMessageBox.Icon.Warning
+                if warnings
+                else QMessageBox.Icon.Information
+            )
+
+            dialog.setText(format_backup_report(value))
+
+            self.log(
+                "Verschlüsselte Datensicherung erstellt."
+            )
+
+        else:
+            self.backup_status_label.setText(
+                "Datensicherung fehlgeschlagen."
+            )
+
+            dialog.setIcon(QMessageBox.Icon.Critical)
+            dialog.setText(str(value))
+
+            self.log(
+                "Verschlüsselte Datensicherung fehlgeschlagen."
+            )
+
+        dialog.setStandardButtons(
+            QMessageBox.StandardButton.Ok
+        )
+
+        dialog.exec()
+
 
     def export_config_backup(self):
         self.save_cfg()
@@ -2892,6 +3144,9 @@ class MainWindow(QMainWindow):
         }
 
     def start_voip_parrot(self):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if not self._is_voip_parrot_mode():
             self.voip_parrot_status_text="Bitte Betriebsart VoIP-Papagei auswählen."
             return
@@ -3248,6 +3503,9 @@ class MainWindow(QMainWindow):
         PipeWire/Pulse IDs. Missing virtual devices are simply skipped until
         they exist; the next watchdog tick or mode/start action retries them.
         """
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         self._invalidate_voip_roger_routes()
         if shutil.which("pactl") is None:
             return 0
@@ -3528,6 +3786,12 @@ class MainWindow(QMainWindow):
         return self._mode() in ("gateway","radio_parrot")
 
     def _operating_mode_changed(self, *_args):
+        if getattr(self, "_restore_transmission_blocked", False):
+            self._apply_operating_mode_ui()
+            self._apply_simple_widget_visibility()
+            self.save_cfg()
+            return
+
         self._invalidate_voip_roger_routes()
         mode=self._mode()
         # Remember whether this is a live Funk-Papagei -> Gateway transition.
@@ -3809,6 +4073,9 @@ class MainWindow(QMainWindow):
 
     def _restart_gateway_stack_after_parrot(self):
         """Rebuild the live RF bridge after Funk-Papagei -> Funk-Gateway."""
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if self._mode()!="gateway":
             return
         busy=bool(
@@ -4034,6 +4301,9 @@ class MainWindow(QMainWindow):
         self._sync_frn_global_ui()
 
     def _frn_ptt_pressed(self):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         panel=getattr(self,"frn_panel",None)
         if panel is None or self._mode()!="pc": return
         mode,limit_on,seconds=panel.ptt_settings()
@@ -4080,6 +4350,9 @@ class MainWindow(QMainWindow):
         return data if isinstance(data,dict) else None
 
     def refresh_pc_moderation(self):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if not self._is_pc_mode() or not hasattr(self,"pc_mod_clients"):
             return
         if not self.ts_enabled.isChecked():
@@ -4246,6 +4519,9 @@ class MainWindow(QMainWindow):
         PulseAudio/PipeWire allows parec and TeamSpeak to read the same source.
         The monitor is display-only: it never changes routing or volume.
         """
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if not self._is_pc_mode() or not hasattr(self,"pc_parrot_input"):
             self._stop_pc_mic_monitor(); return
         source=self.pc_parrot_input.currentData()
@@ -4380,6 +4656,9 @@ class MainWindow(QMainWindow):
                 self._apply_pc_hardware_port(log_result=False)
 
     def start_pc_parrot(self):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if not self._is_pc_mode():
             return
 
@@ -5398,6 +5677,9 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(w,"Updates")
 
     def check_for_updates(self, quiet=False):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         try:
             release=fetch_latest_release()
             tag=str(release.get("tag_name") or "").lstrip("v")
@@ -6926,6 +7208,9 @@ class MainWindow(QMainWindow):
             self.show_copyable_error("TeamSpeak ClientQuery", str(e))
 
     def poll_integrations(self):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if hasattr(self,"mumble_enabled"):
             now=time.monotonic()
             if now-self.mumble_last_poll >= 1.5:
@@ -8054,6 +8339,9 @@ done"""
         TeamSpeak, Mumble or FRN should use.  PipeWire/Pulse creates it via
         module-null-sink.  The function is safe to call repeatedly.
         """
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         try:
             out = subprocess.check_output(
                 ["pactl", "list", "short", "sinks"],
@@ -8611,6 +8899,9 @@ done"""
             self._apply_pc_hardware_port(log_result=False)
 
     def _apply_pc_hardware_port(self, log_result=False):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if not self._is_pc_mode():
             return False
         if not hasattr(self,"pc_hw_port_enable") or not self.pc_hw_port_enable.isChecked():
@@ -8642,6 +8933,9 @@ done"""
 
     def _watch_pc_hardware_port(self):
         """Pin the selected PC-User microphone route without touching radio RX settings."""
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if not self._is_pc_mode():
             return
         if not hasattr(self,"pc_hw_port_enable") or not self.pc_hw_port_enable.isChecked():
@@ -8751,6 +9045,9 @@ done"""
             self._apply_rx_hardware_port(log_result=False)
 
     def _apply_rx_hardware_port(self, log_result=False):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if not hasattr(self,"rx_hw_port_enable") or not self.rx_hw_port_enable.isChecked():
             return False
         source=self.rx_source.currentData() if hasattr(self,"rx_source") else None
@@ -8781,6 +9078,9 @@ done"""
 
     def _watch_rx_hardware_port(self):
         """Keep a configured shared Mic/Line-In port pinned during radio operation."""
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if not self._needs_radio_stack():
             return
         if not hasattr(self,"rx_hw_port_enable") or not self.rx_hw_port_enable.isChecked():
@@ -8931,6 +9231,22 @@ done"""
 
     def _shutdown_ptt(self):
         """PTT sicher freigeben und Objekt schließen, ohne Nicht-Funk-Modi zu belasten."""
+        if getattr(
+            self,
+            "_restore_transmission_blocked",
+            False,
+        ):
+            from .backup_ptt_shutdown import (
+                shutdown_window_ptt,
+            )
+
+            shutdown_window_ptt(self)
+
+            if hasattr(self, "tx_lbl"):
+                self.tx_lbl.setText("● PTT AUS")
+
+            return
+
         self._invalidate_voip_roger_routes()
         self._cancel_voip_tx_session("PTT-Hardwareabschaltung")
         ptt=getattr(self, "ptt", None)
@@ -8949,7 +9265,15 @@ done"""
         if hasattr(self, "tx_lbl"):
             self.tx_lbl.setText("● PTT AUS")
 
+    def _block_restore_transmission(self):
+        """Latch transmission protection until process exit."""
+
+        self._restore_transmission_blocked = True
+
     def create_ptt(self):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         self._invalidate_voip_roger_routes()
         if not self._ptt_mode_allowed():
             self._shutdown_ptt()
@@ -9006,6 +9330,25 @@ done"""
         self.log(f"Selbstrücklauf-Schutz gestartet nach {kind}: RX→VoIP für neue RX-Starts {ms} ms geschützt (Standard: 3500 ms).")
 
     def set_ptt(self,on):
+        if on and getattr(
+            self,
+            "_restore_transmission_blocked",
+            False,
+        ):
+            return
+
+        if (
+            not on
+            and getattr(
+                self,
+                "_restore_transmission_blocked",
+                False,
+            )
+        ):
+            # Preserve the hardware handle and cached state
+            # until strict shutdown has confirmed release.
+            return
+
         if not on:
             self._cancel_voip_tx_session("PTT AUS")
         # PC-User und VoIP-Papagei dürfen niemals Funk-PTT ansteuern.
@@ -10049,6 +10392,9 @@ done"""
 
     def _ensure_parrot_capture(self):
         """Start one continuous raw RX capture used as the Papagei prebuffer."""
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         if not self._is_radio_parrot_mode():
             return False
         if not hasattr(self,"parrot_enabled") or not self.parrot_enabled.isChecked():
@@ -11018,6 +11364,9 @@ done"""
 
     def start_gateway(self):
 
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         self._invalidate_voip_roger_routes()
         self.ensure_gateway_sink()
         if hasattr(self, "auto_route") and self.auto_route.isChecked():
@@ -11130,6 +11479,9 @@ done"""
         self.log("NOT-AUS ausgelöst: PTT AUS.")
 
     def test_ptt(self):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         try:
             self.create_ptt(); self.set_ptt(True); QApplication.processEvents(); time.sleep(.7); self.set_ptt(False)
             QMessageBox.information(self,"PTT-Test","PTT-Test abgeschlossen.")
@@ -11359,6 +11711,9 @@ done"""
         except Exception as e: self.show_copyable_error("DTMF",str(e))
 
     def tick(self):
+        if getattr(self, "_restore_transmission_blocked", False):
+            return
+
         self.update_cos_label()
         self.routing_watchdog_tick()
         if getattr(self,"rf_exclusive_active",False):
@@ -11910,6 +12265,15 @@ done"""
         then perform the normal safety cleanup.  Each step is timed so a slow
         backend can be identified from the log on the next start.
         """
+        if getattr(self, "_backup_export_busy", False):
+            ev.ignore()
+
+            self.backup_status_label.setText(
+                "Bitte die laufende Datensicherung "
+                "vor dem Beenden abschließen lassen."
+            )
+            return
+
         if getattr(self,"_shutdown_in_progress",False):
             ev.accept()
             return
@@ -11988,9 +12352,9 @@ done"""
         if hasattr(self,"frn_global_hotkey"):
             step("globalen FRN-Hotkey stoppen",self.frn_global_hotkey.stop)
         if hasattr(self,"mumble_native_panel"):
-            step("Mumble-Hotkeys stoppen",self.mumble_native_panel.stop_ptt_hotkeys)
+            step("Native Mumble-Verbindung beenden",self.mumble_native_panel.shutdown_connection)
         if hasattr(self,"zello_panel"):
-            step("Zello-Hotkeys stoppen",self.zello_panel.stop_ptt_hotkeys)
+            step("Zello-Verbindung beenden",self.zello_panel.shutdown_connection)
 
         if self.ptt:
             step("PTT schließen",self.ptt.close)
@@ -12001,3 +12365,427 @@ done"""
         except Exception:
             pass
         ev.accept()
+
+
+    def _show_restore_release_dialog(self):
+        """Explain the pending operating approval in plain language."""
+        if not getattr(self, "_restored_startup", False):
+            return False
+
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Information)
+        dialog.setWindowTitle(
+            "Betriebsfreigabe nach Wiederherstellung"
+        )
+        dialog.setText(
+            "Bitte überprüfen Sie Ihre aktuellen Einstellungen."
+        )
+        dialog.setInformativeText(
+            "Bitte überprüfen Sie, ob die ausgewählten Audio- "
+            "und PTT-Geräte zu Ihrem Computer passen.\n\n"
+            "Bis zur Betriebsfreigabe bleibt FunkGateway "
+            "im Ruhezustand."
+        )
+
+        later = dialog.addButton(
+            "Später freigeben",
+            QMessageBox.RejectRole,
+        )
+
+        release = dialog.addButton(
+            "Jetzt freigeben",
+            QMessageBox.AcceptRole,
+        )
+
+        dialog.setDefaultButton(later)
+        dialog.setEscapeButton(later)
+        dialog.exec()
+
+        if dialog.clickedButton() is not release:
+            return False
+
+        callback = getattr(
+            self,
+            "_restore_release_callback",
+            None,
+        )
+
+        if not callable(callback):
+            QMessageBox.information(
+                self,
+                "Betriebsfreigabe",
+                "Die Betriebsfreigabe ist noch nicht verfügbar."
+            )
+            return False
+
+        return callback() is True
+
+
+    def import_encrypted_backup(self):
+        """Open the encrypted backup restoration dialog."""
+
+        if (
+            getattr(self, "_backup_export_busy", False)
+            or getattr(self, "_backup_restore_busy", False)
+            or getattr(self, "_shutdown_in_progress", False)
+            or getattr(self, "_config_loading", False)
+            or getattr(self, "_restored_startup", False)
+        ):
+            QMessageBox.information(
+                self,
+                "Datensicherung wiederherstellen",
+                "Bitte schließen Sie zuerst den laufenden "
+                "Sicherungs- oder Freigabevorgang ab."
+            )
+            return
+
+        from funkgateway.backup_restore_dialog import (
+            BackupRestoreDialog,
+        )
+
+        self._backup_restore_busy = True
+        self.encrypted_restore_btn.setEnabled(False)
+        self.encrypted_backup_btn.setEnabled(False)
+
+        try:
+            dialog = BackupRestoreDialog(
+                CFG_DIR,
+                parent=self,
+            )
+
+            dialog.exec()
+
+            options = dialog.take_options()
+
+            if options is None:
+                return
+
+            callback = getattr(
+                self,
+                "_execute_encrypted_restore",
+                None,
+            )
+
+            if not callable(callback):
+                QMessageBox.information(
+                    self,
+                    "Datensicherung wiederherstellen",
+                    "Die Sicherungsdatei wurde erfolgreich "
+                    "geprüft. Die Wiederherstellung ist in "
+                    "dieser Entwicklungsversion noch nicht "
+                    "freigegeben."
+                )
+                return
+
+            callback(options)
+
+        finally:
+            self._backup_restore_busy = False
+            if not getattr(
+                self,
+                "_restore_transmission_blocked",
+                False,
+            ):
+                self.encrypted_restore_btn.setEnabled(True)
+                self.encrypted_backup_btn.setEnabled(True)
+
+
+    def _execute_encrypted_restore(self, options):
+        """Close the current operation before authorizing restoration."""
+
+        from funkgateway.backup_restore_launcher import (
+            launch_restore_ui_process,
+        )
+        from funkgateway.backup_shutdown_coordinator import (
+            RestoreShutdownCoordinator,
+        )
+        from funkgateway.backup_window_shutdown import (
+            WindowRestoreShutdown,
+        )
+        from funkgateway.backup_resource_shutdown import (
+            ResourceShutdownError,
+            stop_resource_group,
+            unique_resources,
+        )
+
+        if getattr(self, "_restore_transmission_blocked", False):
+            return False
+
+        repair = getattr(self, "venv_repair_process", None)
+
+        if repair is not None and repair.poll() is None:
+            QMessageBox.information(
+                self,
+                "Datensicherung wiederherstellen",
+                "Bitte warten Sie, bis die laufende "
+                "Programmreparatur abgeschlossen ist."
+            )
+            return False
+
+        if QMessageBox.question(
+            self,
+            "Datensicherung wiederherstellen",
+            "FunkGateway wird jetzt beendet, damit Ihre "
+            "Einstellungen sicher übernommen werden können.\n\n"
+            "Bitte warten Sie auf die Abschlussmeldung, bevor "
+            "Sie FunkGateway erneut starten. "
+            "Der Computer wird nicht neu gestartet.\n\n"
+            "Möchten Sie fortfahren?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return False
+
+        request = {
+            "confirmed": options.confirmed,
+            "acknowledge_warnings": options.acknowledge_warnings,
+            "restore_zello": options.restore_zello,
+            "overwrite_zello": options.overwrite_zello,
+            "automatic_cleanup": options.automatic_cleanup,
+            "retention_count": options.retention_count,
+        }
+
+        try:
+            session = launch_restore_ui_process(
+                options.prepared,
+                request,
+            )
+        except Exception:
+            QMessageBox.warning(
+                self,
+                "Wiederherstellung",
+                "Die Wiederherstellung konnte nicht "
+                "vorbereitet werden. Ihre Einstellungen "
+                "wurden nicht durch die Sicherungsdatei ersetzt."
+            )
+            return False
+
+        adapter = WindowRestoreShutdown(self)
+
+        voip_processes = []
+        voip_threads = []
+
+        def capture_resources(obj, process_names, thread_names):
+            if obj is None:
+                return
+
+            for name in process_names:
+                resource = getattr(obj, name, None)
+                if resource is not None:
+                    voip_processes.append(resource)
+
+            for name in thread_names:
+                resource = getattr(obj, name, None)
+                if resource is not None:
+                    voip_threads.append(resource)
+
+        def stop_voip():
+            failures = []
+
+            def attempt(callback):
+                try:
+                    callback()
+                except Exception:
+                    failures.append(True)
+
+            frn = getattr(self, "frn_panel", None)
+            mumble = getattr(self, "mumble_native_panel", None)
+            zello = getattr(self, "zello_panel", None)
+            ts = getattr(self, "ts_client", None)
+            ice = getattr(self, "mumble_ice", None)
+
+            frn_client = getattr(frn, "client", None)
+            mumble_client = getattr(mumble, "client", None)
+
+            capture_resources(
+                frn_client,
+                ("input_proc",),
+                ("thread", "tx_thread", "play_thread"),
+            )
+
+            capture_resources(
+                mumble_client,
+                ("_rf_proc",),
+                ("_thread", "_capture_thread", "_rf_capture_thread"),
+            )
+
+            capture_resources(
+                zello,
+                (),
+                ("_audio_thread",),
+            )
+
+            capture_resources(
+                getattr(zello, "_rx_playback_output", None),
+                ("_proc",),
+                (),
+            )
+
+            capture_resources(
+                ice,
+                ("tunnel_proc",),
+                (),
+            )
+
+            for hotkey in (
+                getattr(self, "frn_global_hotkey", None),
+                getattr(mumble, "global_ptt_hotkey", None),
+                getattr(zello, "_global_hotkey", None),
+            ):
+                if hotkey is None:
+                    continue
+
+                capture_resources(
+                    hotkey, (), ("_listener",),
+                )
+
+                attempt(hotkey.stop)
+
+            if frn is not None:
+                attempt(frn.disconnect_frn)
+
+            if mumble is not None:
+                attempt(mumble.shutdown_connection)
+
+            if zello is not None:
+                attempt(zello.shutdown_connection)
+
+                websocket = getattr(zello, "_ws", None)
+                if websocket is not None:
+                    attempt(websocket.abort)
+
+            if ts is not None:
+                def close_ts():
+                    try:
+                        if getattr(self, "ts_commander_state", False):
+                            ts.set_channel_commander(False)
+                    finally:
+                        ts.close()
+
+                attempt(close_ts)
+
+            capture_resources(
+                frn_client,
+                ("input_proc",),
+                ("thread", "tx_thread", "play_thread"),
+            )
+
+            capture_resources(
+                mumble_client,
+                ("_rf_proc",),
+                ("_thread", "_capture_thread", "_rf_capture_thread"),
+            )
+
+            capture_resources(zello, (), ("_audio_thread",))
+
+            attempt(
+                lambda: stop_resource_group(
+                    processes=voip_processes,
+                    threads=voip_threads,
+                )
+            )
+
+            if failures:
+                raise ResourceShutdownError(
+                    "VoIP-Abschaltung nicht bestätigt."
+                )
+
+            return True
+
+        def verify_resources():
+            adapter.stop_timers()
+            adapter.verify_audio_shutdown()
+
+            for process in unique_resources(voip_processes):
+                if process.poll() is None:
+                    raise ResourceShutdownError(
+                        "VoIP-Prozess weiterhin aktiv."
+                    )
+
+            for thread in unique_resources(voip_threads):
+                if thread.is_alive():
+                    raise ResourceShutdownError(
+                        "VoIP-Thread weiterhin aktiv."
+                    )
+
+            return True
+
+        def save_configuration():
+            from PySide6.QtCore import QSettings
+            if getattr(self, "_config_loading", False):
+                raise RuntimeError()
+
+            self.save_cfg()
+
+            panel = getattr(self, "mumble_native_panel", None)
+            settings = getattr(panel, "settings", None)
+
+            if settings is not None:
+                settings.sync()
+
+                if settings.status() != QSettings.NoError:
+                    raise RuntimeError()
+
+            return True
+
+        coordinator = RestoreShutdownCoordinator(
+            block_transmission=adapter.block_transmission,
+            release_ptt=adapter.release_ptt,
+            stop_timers=adapter.stop_timers,
+            stop_audio=adapter.stop_audio,
+            stop_voip=stop_voip,
+            verify_resources=verify_resources,
+            save_configuration=save_configuration,
+        )
+
+        try:
+            report = coordinator.execute()
+
+            if not coordinator.authorization_allowed:
+                self.log(
+                    "Wiederherstellung abgebrochen: "
+                    + ", ".join(report.failed)
+                )
+                raise ResourceShutdownError(
+                    "Abschaltung nicht vollständig bestätigt."
+                )
+
+        except Exception:
+            try:
+                session.cancel()
+            except Exception:
+                pass
+
+            QMessageBox.warning(
+                self,
+                "Wiederherstellung abgebrochen",
+                "FunkGateway konnte nicht alle Betriebsfunktionen "
+                "sicher beenden.\n\n"
+                "Die Sicherungsdatei wurde nicht eingespielt. "
+                "Der Betrieb bleibt vorsorglich gesperrt.\n\n"
+                "Bitte prüfen Sie, dass Ihr Funkgerät nicht sendet, "
+                "und starten Sie FunkGateway anschließend neu."
+            )
+            return False
+
+        try:
+            session.authorize()
+
+        except Exception:
+            QMessageBox.warning(
+                self,
+                "Wiederherstellung",
+                "Die Freigabe der Wiederherstellung konnte "
+                "nicht eindeutig bestätigt werden. "
+                "FunkGateway bleibt gesperrt und wird beendet."
+            )
+
+        finally:
+            # The helper waits for this process to exit and
+            # then acquires the exclusive configuration lock.
+            # Do not run the legacy cleanup a second time.
+            self._shutdown_in_progress = True
+            self.close()
+            QApplication.quit()
+
+        return True

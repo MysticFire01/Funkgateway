@@ -12,7 +12,7 @@ CONFIG_DIR_OVERRIDE = os.environ.get(
 ).strip()
 
 CFG_DIR = (
-    Path(CONFIG_DIR_OVERRIDE).expanduser().resolve()
+    Path(CONFIG_DIR_OVERRIDE).expanduser()
     if CONFIG_DIR_OVERRIDE
     else Path.home() / ".config" / "funkgateway-ui"
 )
@@ -27,4 +27,4 @@ DEFAULT_WAV_DIR = Path(__file__).resolve().parents[1] / "default_wavs"
 
 def ensure_cfg():
     """Create the per-user configuration directory if necessary."""
-    CFG_DIR.mkdir(parents=True, exist_ok=True)
+    CFG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)

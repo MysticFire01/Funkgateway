@@ -69,17 +69,14 @@ class MumbleNativePanel(QWidget):
         self.global_ptt_hotkey.released.connect(self._hotkey_ptt_release)
         self.global_ptt_hotkey.statusChanged.connect(self._hotkey_status)
         self.client.chatReceived.connect(self._chat_received)
-        from funkgateway.constants import (
-            CFG_DIR, CONFIG_DIR_OVERRIDE
+        from funkgateway.constants import CFG_DIR
+
+        self.settings = QSettings(
+            str(CFG_DIR / "native-mumble.ini"),
+            QSettings.Format.IniFormat,
         )
 
-        if CONFIG_DIR_OVERRIDE:
-            self.settings = QSettings(
-                str(CFG_DIR / "native-mumble.ini"),
-                QSettings.Format.IniFormat
-            )
-        else:
-            self.settings=QSettings('FunkGateway','LinuxNativeMumble')
+        self.settings.setFallbacksEnabled(False)
         self._user_volumes={}
         self._favorites=[]
         self._public_servers=[]
@@ -998,6 +995,8 @@ class MumbleNativePanel(QWidget):
         self.set_mumble_ptt(False)
 
     def set_mumble_ptt(self,active):
+        if getattr(self, "_shutdown_requested", False):
+            active = False
         permitted=(self.client.connected and self.ptt_enabled.isChecked()
                    and not self.self_mute.isChecked() and not self.self_deaf.isChecked())
         if not permitted:
@@ -1016,6 +1015,18 @@ class MumbleNativePanel(QWidget):
             button.setStyleSheet(
                 "background:#C62828;color:#FFFFFF;font-weight:bold;" if active else ""
             )
+
+    def shutdown_connection(self):
+        """Permanently stop native Mumble for application exit."""
+        if getattr(self, "_shutdown_requested", False):
+            return
+
+        self._shutdown_requested = True
+
+        try:
+            self.stop_ptt_hotkeys()
+        finally:
+            self.client.disconnect()
 
     def stop_ptt_hotkeys(self):
         self.local_ptt_hotkey.set_hotkey("")
@@ -1489,6 +1500,12 @@ class MumbleNativePanel(QWidget):
             self._error(str(exc))
 
     def _connect(self):
+        owner = self.window()
+        if getattr(owner, "_restore_transmission_blocked", False):
+            return
+
+        if getattr(self, "_shutdown_requested", False):
+            return
         self._save_settings()
         favorite_index=self.favorite_select.currentData()
         favorite=(self._favorites[favorite_index]

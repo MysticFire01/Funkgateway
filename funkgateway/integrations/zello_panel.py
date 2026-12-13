@@ -555,6 +555,12 @@ class ZelloPanel(QWidget):
         self.statusChanged.emit(message)
 
     def connect_channel(self):
+        owner = self.window()
+        if getattr(owner, "_restore_transmission_blocked", False):
+            return
+
+        if getattr(self, "_shutdown_requested", False):
+            return
         self._clear_heard_users()
         if self._ws.state() != QAbstractSocket.SocketState.UnconnectedState:
             return
@@ -988,6 +994,20 @@ class ZelloPanel(QWidget):
         if save:
             self._save_directory()
 
+    def shutdown_connection(self):
+        """Permanently stop Zello for application exit."""
+        if getattr(self, "_shutdown_requested", False):
+            return
+
+        self._shutdown_requested = True
+        self._pending_channel_switch = ""
+        self._requested_disconnect = True
+
+        try:
+            self.stop_ptt_hotkeys()
+        finally:
+            self.disconnect_channel()
+
     def stop_ptt_hotkeys(self):
         self._local_hotkey.set_hotkey("")
         self._global_hotkey.stop()
@@ -1102,6 +1122,12 @@ class ZelloPanel(QWidget):
             self.discover_status.setText("Favorit gespeichert: "+name)
 
     def _discover_connect(self,*_args):
+        owner = self.window()
+        if getattr(owner, "_restore_transmission_blocked", False):
+            return
+
+        if getattr(self, "_shutdown_requested", False):
+            return
         name=self._discovery_name()
         if not name:
             return
@@ -1354,6 +1380,12 @@ class ZelloPanel(QWidget):
         self._save_directory()
 
     def _switch_to_favorite(self, *_args):
+        owner = self.window()
+        if getattr(owner, "_restore_transmission_blocked", False):
+            return
+
+        if getattr(self, "_shutdown_requested", False):
+            return
         item=self.channel_list.currentItem()
         if item is None:
             return
@@ -1561,7 +1593,9 @@ class ZelloPanel(QWidget):
         destination=self._pending_channel_switch
         self._pending_channel_switch=""
         self._set_status("Getrennt")
-        if destination:
+        if destination and not getattr(
+            self, "_shutdown_requested", False
+        ):
             self.channel.setText(destination)
             self._save_directory()
             QTimer.singleShot(0,self.connect_channel)
@@ -1580,6 +1614,5 @@ class ZelloPanel(QWidget):
         if self._capturing_hotkey:
             self._capturing_hotkey=False
             QApplication.instance().removeEventFilter(self)
-        self.stop_ptt_hotkeys()
-        self.disconnect_channel()
+        self.shutdown_connection()
         super().closeEvent(event)
