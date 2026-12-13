@@ -46,6 +46,7 @@ jobs:
           from pathlib import Path
           import subprocess
           out=Path("default_wavs")
+          out.mkdir(parents=True, exist_ok=True)
           slots=[
               ("01_rogerbeep.wav","Rohdscher."),
               ("02_rufzeichenbake.wav","Hier ist das Funk-Gäitwäi."),
