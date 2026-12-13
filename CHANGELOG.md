@@ -1,3 +1,32 @@
+# FunkGateway UI 0.6.133
+
+## Release 0.6.133
+
+### Fehlerbehebung bei der verschlüsselten Datensicherung
+
+- Fehlende optionale Zello-Zugangsdaten führen nicht mehr zum Abbruch der gesamten Datensicherung.
+- Auch ohne eingerichteten Zello-Benutzer kann die Schlüsselbundoption ausgewählt werden.
+- Ein leerer Schlüsselbund wird korrekt behandelt.
+- Der Ergebnisdialog informiert ausdrücklich über nicht vorhandene Zello-Zugangsdaten.
+- Vorhandene Zugangsdaten bleiben durch die bisherigen Sicherheitsprüfungen geschützt.
+- Beschädigte Zugangsdaten, falsche Benutzerzuordnungen und nicht lesbare Schlüsselbunde werden weiterhin abgelehnt.
+- Verschlüsselung und Wiederherstellungsschutz bleiben unverändert.
+
+### Qualitätssicherung
+
+- Fünf zusätzliche automatisierte Regressionstests.
+- 91 gezielte Integrationstests erfolgreich bestanden.
+- Gesamtregression: 1293 von 1293 Tests erfolgreich.
+- Praktischer Schlüsselbundtest erfolgreich.
+- Vollständige verschlüsselte Datensicherung mit aktivierter Zello-Option und leerem Schlüsselbund erfolgreich getestet.
+
+### Installation
+
+- Alle sieben Linux-Installationsvarianten bleiben erhalten.
+- Bestehende Konfigurationen und eigene WAV-Dateien bleiben erhalten.
+
+---
+
 # FunkGateway UI 0.6.132
 
 ## Release 0.6.132

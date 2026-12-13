@@ -6,7 +6,7 @@ from pathlib import Path
 import os
 
 APP_NAME = "FunkGateway UI"
-VERSION = "0.6.132"
+VERSION = "0.6.133"
 CONFIG_DIR_OVERRIDE = os.environ.get(
     "FUNKGATEWAY_CONFIG_DIR", ""
 ).strip()
