@@ -1,3 +1,52 @@
+# FunkGateway UI 0.6.132
+
+## Release 0.6.132
+
+### Audio und Sprachuebertragung
+
+- Konfigurierbare Audio- und Latenzeinstellungen.
+- Verbesserte native Audiowiedergabe.
+- Verbesserte Erkennung aktiver VoIP-Sprecher.
+- Plattformunabhaengiger VoIP-Rogerbeep.
+- Verbesserte PTT-Sitzungssteuerung.
+
+### Datensicherung und Wiederherstellung
+
+- Vollstaendige passwortgeschuetzte Datensicherung.
+- AES-256-GCM-Verschluesselung mit Scrypt-Schluesselableitung.
+- Sicherung von Programmeinstellungen und Profilen.
+- Sicherung von nativen Mumble-Einstellungen und Zertifikaten.
+- Sicherung referenzierter individueller Audio- und Bilddateien.
+- Optionaler Export und Import von Zello-Zugangsdaten.
+- Vorschau vor der Wiederherstellung.
+- Automatische lokale Rueckfallsicherung.
+- Transaktionale Wiederherstellung mit Wiederanlaufschutz.
+- Kontrollierte Betriebsfreigabe nach einer Wiederherstellung.
+- Optionales Aufraeumen abgeschlossener Rueckfallsicherungen.
+- Gemeinsame Erinnerung an den letzten Sicherungsordner.
+- Bisheriger JSON-Export und -Import bleiben erhalten.
+
+### FRN
+
+- Verbesserter oeffentlicher Raumchat.
+- Unterstuetzung privater Nachrichten.
+- Vermeidung doppelter eigener Chatnachrichten.
+- Einheitliche Teilnehmergrafiken fuer Desktop und Android.
+- Crosslink: gekreuzte Pfeile.
+- Gateway: Handfunkgeraet mit Display.
+- PC-User: Headset mit Mikrofon.
+- Gruen fuer freie Teilnehmer, Rot fuer RX und Orange fuer eigenes TX.
+
+### Installation und Qualitaetssicherung
+
+- Installer und venv-Reparatur um keyring ergaenzt.
+- Versionsangaben vereinheitlicht.
+- 1288 automatisierte Funktionstests erfolgreich abgeschlossen.
+- Datensicherung und Wiederherstellung praktisch getestet.
+- FRN-Teilnehmergrafiken praktisch geprueft.
+
+---
+
 # FunkGateway UI 0.6.130
 
 ## Release 0.6.130

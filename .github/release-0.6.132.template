@@ -92,6 +92,7 @@ jobs:
               ("Ubuntu26.04-LTS","ubuntu","26.04","Ubuntu 26.04 LTS"),
               ("Debian12","debian","12","Debian 12"),
               ("Debian13","debian","13","Debian 13"),
+              ("LinuxMint","linuxmint",None,"Linux Mint"),
           ]
           def copy_source(dst):
               for item in root.iterdir():
@@ -109,16 +110,16 @@ jobs:
           echo "FunkGateway UI $APP_VERSION - $TARGET_LABEL"
           if [[ -r /etc/os-release ]]; then
             . /etc/os-release
-            if [[ "$ID" != "$TARGET_ID" || "$VERSION_ID" != "$TARGET_VERSION" ]]; then
+            if [[ "$ID" != "$TARGET_ID" || ( "$TARGET_VERSION" != "None" && "$VERSION_ID" != "$TARGET_VERSION" ) ]]; then
               echo "HINWEIS: Paket fuer $TARGET_LABEL; erkannt: $PRETTY_NAME"
             fi
           fi
           sudo apt-get update
-          sudo apt-get install -y git python3 python3-venv python3-pip python3-serial libc++1 libc++abi1 pulseaudio-utils libportaudio2 libsndfile1 libgsm1 libopus0 libgl1 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 qrencode
+          sudo apt-get install -y git python3 python3-venv python3-pip python3-serial      libc++1 libc++abi1 pulseaudio-utils libportaudio2 libsndfile1 libgsm1 libopus0 libgl1 libegl1      libx11-6 libxtst6 libxext6 libxkbcommon-x11-0      libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1      libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 qrencode libstdc++6 espeak ffmpeg libsecret-1-0 ca-certificates
           sudo apt-get install -y python3-zeroc-ice zeroc-ice-slice openssh-client gpiod python3-libgpiod || true
           if [[ ! -d .venv ]]; then python3 -m venv --system-site-packages .venv; fi
           .venv/bin/python -m pip install --upgrade pip setuptools wheel
-          .venv/bin/python -m pip install "PySide6>=6.5,<6.9" "sounddevice>=0.4,<0.6" "soundfile>=0.12,<0.14" "pyserial>=3.5,<4" "pynput>=1.7,<2" "opuslib==3.0.1" "protobuf==3.20.3" "cryptography>=43,<46" "git+https://github.com/azlux/pymumble.git@8755c7d41b8f1f91402a6218c413121b64bdce33"
+          .venv/bin/python -m pip install "PySide6>=6.5,<6.9" "sounddevice>=0.4,<0.7" "soundfile>=0.12,<0.14" "pyserial>=3.5,<4" "pynput>=1.7,<2" "opuslib==3.0.1" "protobuf==3.20.3" "cryptography>=43,<46" "keyring>=24,<27" "git+https://github.com/azlux/pymumble.git@8755c7d41b8f1f91402a6218c413121b64bdce33"
           for cmd in git pactl parec pacat paplay; do command -v "$cmd" >/dev/null 2>&1 || {{ echo "FEHLER: $cmd fehlt."; exit 1; }}; done
           chmod +x start.sh install.sh "{alias}" install-desktop.sh repair-venv.sh
           mkdir -p "$HOME/.config/funkgateway-ui"
@@ -136,6 +137,7 @@ jobs:
                   (pkg/"install.sh").write_text(generic,encoding="utf-8")
               else:
                   if target_id=="ubuntu": installer_name=f"install-ubuntu-{target_ver}.sh"; readme_name=f"README-UBUNTU{target_ver}-LTS.md"
+                  elif target_id=="linuxmint": installer_name="install-linuxmint.sh"; readme_name="README-LINUXMINT.md"
                   else: installer_name=f"install-debian-{target_ver}.sh"; readme_name=f"README-DEBIAN{target_ver}.md"
                   script=distro_installer(target_id,target_ver,label,installer_name)
                   (pkg/installer_name).write_text(script,encoding="utf-8"); (pkg/"install.sh").write_text(script,encoding="utf-8")
@@ -160,13 +162,51 @@ jobs:
         run: |
           cat > RELEASE_NOTES.md <<'EOF'
           # FunkGateway UI 0.6.132
-          - FRN: Oeffentlicher Raumchat mit dem offiziellen GRNClient erfolgreich getestet.
-          - FRN: Nachrichten an alle Teilnehmer mit leerer Empfaenger-ID.
-          - FRN: Technische Kennungen und A/P-Marker werden korrekt verarbeitet.
-          - FRN: Absendernamen werden im Chat angezeigt.
-          - FRN: Private Chatfenster und Nachrichten in beide Richtungen getestet.
-          - FRN: Doppelte Anzeige eigener oeffentlicher Nachrichten verhindert.
-          - Mumble: Schutz gegen rekursive PTT-Aktualisierungen aus 0.6.130 beibehalten.
+
+          ## Release 0.6.132
+
+          ### Audio und Sprachuebertragung
+
+          - Konfigurierbare Audio- und Latenzeinstellungen.
+          - Verbesserte native Audiowiedergabe.
+          - Verbesserte Erkennung aktiver VoIP-Sprecher.
+          - Plattformunabhaengiger VoIP-Rogerbeep.
+          - Verbesserte PTT-Sitzungssteuerung.
+
+          ### Datensicherung und Wiederherstellung
+
+          - Vollstaendige passwortgeschuetzte Datensicherung.
+          - AES-256-GCM-Verschluesselung mit Scrypt-Schluesselableitung.
+          - Sicherung von Programmeinstellungen und Profilen.
+          - Sicherung von nativen Mumble-Einstellungen und Zertifikaten.
+          - Sicherung referenzierter individueller Audio- und Bilddateien.
+          - Optionaler Export und Import von Zello-Zugangsdaten.
+          - Vorschau vor der Wiederherstellung.
+          - Automatische lokale Rueckfallsicherung.
+          - Transaktionale Wiederherstellung mit Wiederanlaufschutz.
+          - Kontrollierte Betriebsfreigabe nach einer Wiederherstellung.
+          - Optionales Aufraeumen abgeschlossener Rueckfallsicherungen.
+          - Gemeinsame Erinnerung an den letzten Sicherungsordner.
+          - Bisheriger JSON-Export und -Import bleiben erhalten.
+
+          ### FRN
+
+          - Verbesserter oeffentlicher Raumchat.
+          - Unterstuetzung privater Nachrichten.
+          - Vermeidung doppelter eigener Chatnachrichten.
+          - Einheitliche Teilnehmergrafiken fuer Desktop und Android.
+          - Crosslink: gekreuzte Pfeile.
+          - Gateway: Handfunkgeraet mit Display.
+          - PC-User: Headset mit Mikrofon.
+          - Gruen fuer freie Teilnehmer, Rot fuer RX und Orange fuer eigenes TX.
+
+          ### Installation und Qualitaetssicherung
+
+          - Installer und venv-Reparatur um keyring ergaenzt.
+          - Versionsangaben vereinheitlicht.
+          - 1288 automatisierte Funktionstests erfolgreich abgeschlossen.
+          - Datensicherung und Wiederherstellung praktisch getestet.
+          - FRN-Teilnehmergrafiken praktisch geprueft.
           EOF
 
       - name: Create GitHub release
