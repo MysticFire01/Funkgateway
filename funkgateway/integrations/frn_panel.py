@@ -1,7 +1,10 @@
 from __future__ import annotations
 import html
 import time
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import Qt, Signal, QTimer, QSize
+from funkgateway.integrations.frn_client_icons import (
+    normalize_client_type, participant_icon,
+)
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QKeySequence
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QLineEdit,QPushButton,
     QComboBox,QSpinBox,QCheckBox,QTabWidget,QTableWidget,QTableWidgetItem,QHeaderView,QPlainTextEdit,
@@ -208,6 +211,9 @@ class FrnPanel(QWidget):
         vv.addWidget(self.talker)
         self.participants=QTableWidget(0,7); self.participants.setHorizontalHeaderLabels(['','Name','Typ','Band','Land','Ort','Audio-Status']); self.participants.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch); self.participants.horizontalHeader().setSectionResizeMode(6,QHeaderView.ResizeToContents); self.participants.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.participants.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.participants.setIconSize(QSize(24, 36))
+        self.participants.setColumnWidth(0, 44)
+        self.participants.verticalHeader().setDefaultSectionSize(44)
         self.participants.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.participants.customContextMenuRequested.connect(self._participant_context_menu)
         vv.addWidget(self.participants)
@@ -878,11 +884,27 @@ class FrnPanel(QWidget):
             text=f"Chat-IDs: {valid_ids} von {total} Teilnehmern verfügbar."
         self.frn_chat_id_status.setText(text)
         self._update_chat_recipients(parts)
-        self._active_room_count=len(parts); self.populate_rooms(); self.participants.setRowCount(len(parts)); red=self._radio_icon('#D32F2F'); green=self._radio_icon('#2E7D32'); orange=self._radio_icon('#F57C00')
+        self._active_room_count=len(parts); self.populate_rooms(); self.participants.setRowCount(len(parts)); icons={}
         own=self._own_name()
         for r,p in enumerate(parts):
             name=str(p.get('name','')); own_tx=bool(self.ptt_active and own and name==own); remote_tx=bool(name==self.talker_name and name and not own_tx)
-            iconitem=QTableWidgetItem(); iconitem.setIcon(orange if own_tx else red if remote_tx else green); self.participants.setItem(r,0,iconitem)
+            kind = normalize_client_type(p.get('type'))
+            color = (
+                '#F57C00' if own_tx else
+                '#D32F2F' if remote_tx else
+                '#2E7D32'
+            )
+            key = (kind, color)
+            if key not in icons:
+                icons[key] = participant_icon(kind, color)
+            iconitem = QTableWidgetItem()
+            iconitem.setIcon(icons[key])
+            iconitem.setToolTip({
+                0: 'Crosslink (CL=0)',
+                1: 'Gateway (CL=1)',
+                2: 'PC-User (CL=2)',
+            }[kind])
+            self.participants.setItem(r, 0, iconitem)
             for c,val in enumerate((name,p.get('type',''),p.get('band',''),p.get('country',''),p.get('city','')),start=1):
                 it=QTableWidgetItem(str(val))
                 if own_tx:
